@@ -370,6 +370,89 @@ class TestRuntimeLifecycle(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("Destructive flags are not supported", err.getvalue())
 
+    @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    @patch("isolation_check.runtime.port_allocator.is_port_free_on_loopback", return_value=True)
+    def test_generated_postgres_password_survives_up_down_up(
+        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps
+    ):
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+
+        gen_pw = "GeneratedSecretPw123"
+        (self.wt / ".isolation-check" / "isolation.env").write_text(
+            f"COMPOSE_PROJECT_NAME=feature-x\n"
+            f"DATABASE_URL=postgresql://postgres:{gen_pw}@db:5432/postgres\n"
+            f"POSTGRES_PASSWORD={gen_pw}\n"
+            f"ISOLATION_CHECK_ENV=feature-x\n",
+            encoding="utf-8",
+        )
+
+        running_ps = json.dumps([
+            {
+                "Name": "feature-x-web-1",
+                "Service": "web",
+                "State": "running",
+                "Health": "healthy",
+                "Publishers": [{"URL": "127.0.0.1", "TargetPort": 3000, "PublishedPort": 10001}],
+                "Labels": {"com.docker.compose.project": "feature-x"},
+            }
+        ])
+
+        mock_cmd.side_effect = [
+            (0, "[]", ""),          # up 1: pre-ps
+            (0, "", ""),            # up 1: compose up -d
+            (0, running_ps, ""),    # up 1: post-ps
+            (0, running_ps, ""),    # status: ps
+            (0, running_ps, ""),    # down: ps
+            (0, "", ""),            # down: compose down
+            (0, "[]", ""),          # up 2: pre-ps
+            (0, "", ""),            # up 2: compose up -d
+            (0, running_ps, ""),    # up 2: post-ps
+        ]
+
+        with patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(execute_up("feature-x", repo_hint=self.repo), 0)
+            self.assertEqual(execute_status("feature-x", repo_hint=self.repo), 0)
+            self.assertEqual(execute_down("feature-x", repo_hint=self.repo), 0)
+            self.assertEqual(execute_up("feature-x", repo_hint=self.repo), 0)
+
+        override_text = (self.wt / ".isolation-check" / "compose.override.yaml").read_text(encoding="utf-8")
+        self.assertIn(f"POSTGRES_PASSWORD: {gen_pw}", override_text)
+
+    @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    @patch("isolation_check.runtime.port_allocator.is_port_free_on_loopback", return_value=True)
+    def test_up_failure_redacts_postgres_password_and_database_url(
+        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps
+    ):
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+
+        gen_pw = "SuperSecretPw999"
+        db_url = f"postgresql://postgres:{gen_pw}@db:5432/postgres"
+        (self.wt / ".isolation-check" / "isolation.env").write_text(
+            f"COMPOSE_PROJECT_NAME=feature-x\n"
+            f"DATABASE_URL={db_url}\n"
+            f"POSTGRES_PASSWORD={gen_pw}\n",
+            encoding="utf-8",
+        )
+        mock_cmd.side_effect = [
+            (0, "[]", ""),
+            (1, "", f"compose failed with {db_url} and {gen_pw}"),
+        ]
+
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = execute_up("feature-x", repo_hint=self.repo)
+            self.assertEqual(code, 1)
+            self.assertNotIn(gen_pw, err.getvalue())
+            self.assertNotIn(db_url, err.getvalue())
+            self.assertIn("[REDACTED]", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

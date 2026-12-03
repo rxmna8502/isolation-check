@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Any
 
-from isolation_check.collect.compose import _build_safe_env
+from isolation_check.collect.compose import _build_safe_env, redact_secrets
 from isolation_check.runtime.capabilities import ComposeCapabilityError, verify_compose_capabilities
 from isolation_check.runtime.concurrency import (
     ConcurrencyLockError,
@@ -244,8 +244,12 @@ def _inspect_compose_containers(
             for part in labels.split(","):
                 if "com.docker.compose.project=" in part:
                     label_project = part.split("=", 1)[1].strip()
-        if not label_project or label_project == project_name:
+        if label_project == project_name:
             verified.append(c)
+        elif not label_project:
+            raise OwnershipError(
+                f"Observed container '{c.get('Name')}' is missing required 'com.docker.compose.project' ownership label."
+            )
         else:
             raise OwnershipError(
                 f"Observed container '{c.get('Name')}' belongs to project '{label_project}', not expected project '{project_name}'."
@@ -355,6 +359,7 @@ def _render_and_write_override(
     host_port: int,
     db_env_var: str,
     database_url: str,
+    db_password: str | None = None,
 ) -> Path:
     """Re-renders the effective compose.override.yaml with the loopback publication binding."""
     override_file = worktree_path / override_rel_path
@@ -369,6 +374,11 @@ def _render_and_write_override(
     ]
     if not publish_db:
         lines.append("    ports: !reset []")
+    if db_password:
+        lines.extend([
+            "    environment:",
+            f"      POSTGRES_PASSWORD: {db_password}",
+        ])
 
     lines.extend([
         f"  {app_service}:",
@@ -447,15 +457,27 @@ def start_environment(
     app_port = int(app_info.get("app_port"))
     db_env_var = app_info.get("database_env_var", "")
 
-    # Read unredacted database URL from private env file
+    # Read unredacted database URL and generated POSTGRES_PASSWORD from private env file
     env_file = worktree_path / env_rel_path
     database_url = ""
+    db_password = ""
     if env_file.is_file():
         for line in env_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line.startswith(f"{db_env_var}="):
                 database_url = line.split("=", 1)[1]
-                break
+            elif line.startswith("POSTGRES_PASSWORD="):
+                db_password = line.split("=", 1)[1]
+
+    # Backward-compatible fallback for environments created before POSTGRES_PASSWORD was persisted in isolation.env
+    if not db_password:
+        existing_override = worktree_path / override_rel_path
+        if existing_override.is_file():
+            for line in existing_override.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("POSTGRES_PASSWORD:"):
+                    db_password = stripped.split(":", 1)[1].strip()
+                    break
 
     lock_path = worktree_path / ".isolation-check" / "lifecycle.lock"
     try:
@@ -532,6 +554,7 @@ def start_environment(
                             host_port=candidate_host_port,
                             db_env_var=db_env_var,
                             database_url=database_url,
+                            db_password=db_password or None,
                         )
 
                         # Build Compose up command
@@ -559,7 +582,10 @@ def start_environment(
                 if code == 0:
                     break
 
-                last_error = stderr.strip() or stdout.strip() or f"Exited with code {code}"
+                last_error = redact_secrets(
+                    stderr.strip() or stdout.strip() or f"Exited with code {code}",
+                    [s for s in (database_url, db_password) if s],
+                )
                 if candidate_host_port is not None:
                     release_port_reservation(repo_root, env_name, candidate_host_port)
 
@@ -955,7 +981,7 @@ def stop_environment(
 
             code, stdout, stderr = _run_compose_cmd(cmd, worktree_path, timeout)
             if code != 0:
-                err = stderr.strip() or stdout.strip() or f"Exited with code {code}"
+                err = redact_secrets(stderr.strip() or stdout.strip() or f"Exited with code {code}")
                 return LifecycleActionResult(
                     success=False,
                     environment=env_name,

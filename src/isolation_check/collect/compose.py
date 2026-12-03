@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
-from typing import Any
+from typing import Any, Sequence
 
 # Maximum allowed size for Compose JSON output (1 MB) to prevent memory exhaustion
 DEFAULT_OUTPUT_LIMIT = 1_048_576
@@ -100,6 +101,134 @@ def resolve_compose_target(path: str | Path) -> tuple[Path, list[Path]]:
         )
 
     raise ComposeFileNotFoundError(f"Target is neither a file nor a directory: {target}")
+
+
+_POSTGRES_URI_SCHEME_RE = re.compile(r"postgres(?:ql)?://")
+_POSTGRES_PW_KEY_RE = re.compile(r"POSTGRES_PASSWORD\s*[:=]\s*")
+_URI_HOST_AND_REST_RE = re.compile(r"^[A-Za-z0-9.-]+(?::\d+)?(?:[/?#].*)?$")
+
+
+def _redact_postgres_uris(text: str) -> str:
+    """Redacts credentials from PostgreSQL URIs, falling back to full-URL redaction if ambiguous."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _POSTGRES_URI_SCHEME_RE.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+
+        out.append(text[pos : match.start()])
+        scheme = match.group(0)
+        uri_start = match.end()
+
+        # Determine token boundary: if preceded by a quote, scan to matching unescaped quote; else whitespace.
+        if match.start() > 0 and text[match.start() - 1] in ("'", '"'):
+            quote = text[match.start() - 1]
+            j = uri_start
+            while j < n:
+                ch = text[j]
+                if ch == "\\" and j + 1 < n and text[j + 1] not in ("\r", "\n"):
+                    j += 2
+                    continue
+                if ch == quote or ch in ("\r", "\n"):
+                    break
+                j += 1
+            token_end = j
+        else:
+            j = uri_start
+            while j < n and not text[j].isspace():
+                j += 1
+            token_end = j
+
+        uri_body = text[uri_start:token_end]
+        if "@" not in uri_body:
+            out.append(scheme + uri_body)
+            pos = token_end
+            continue
+
+        # Try to locate the authority '@' from right to left (excluding '?' in userinfo).
+        redacted_uri: str | None = None
+        for idx in range(len(uri_body) - 1, -1, -1):
+            if uri_body[idx] != "@":
+                continue
+            userinfo = uri_body[:idx]
+            host_and_rest = uri_body[idx + 1 :]
+            if "?" in userinfo:
+                continue
+            if any(c in userinfo for c in ('"', "'", "\\")) or any(c.isspace() for c in userinfo):
+                # Unusual/malformed characters in credentials: conservatively redact entire URI
+                redacted_uri = f"{scheme}[REDACTED]"
+                break
+            if ":" in userinfo and _URI_HOST_AND_REST_RE.fullmatch(host_and_rest):
+                user, _, _pw = userinfo.partition(":")
+                if user and not any(c in user for c in ("/", "?", "#")):
+                    redacted_uri = f"{scheme}{user}:[REDACTED]@{host_and_rest}"
+                    break
+
+        if redacted_uri is None:
+            redacted_uri = f"{scheme}[REDACTED]"
+
+        out.append(redacted_uri)
+        pos = token_end
+
+    return "".join(out)
+
+
+def _redact_postgres_password_assignments(text: str) -> str:
+    """Redacts quoted (including escaped quotes) and unquoted POSTGRES_PASSWORD assignment values."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _POSTGRES_PW_KEY_RE.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+
+        out.append(text[pos : match.end()])
+        idx = match.end()
+        if idx >= n or text[idx] in ("\r", "\n"):
+            pos = idx
+            continue
+
+        if text[idx] in ('"', "'"):
+            quote = text[idx]
+            j = idx + 1
+            while j < n:
+                ch = text[j]
+                if ch == "\\" and j + 1 < n and text[j + 1] not in ("\r", "\n"):
+                    j += 2
+                    continue
+                if ch == quote:
+                    j += 1
+                    break
+                if ch in ("\r", "\n"):
+                    break
+                j += 1
+            out.append("[REDACTED]")
+            pos = j
+        else:
+            j = idx
+            while j < n and not text[j].isspace():
+                j += 1
+            out.append("[REDACTED]")
+            pos = j
+
+    return "".join(out)
+
+
+def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
+    """Scrubs database URLs, POSTGRES_PASSWORD assignments, and explicit secret values from error text."""
+    if not text:
+        return text
+    redacted = _redact_postgres_uris(text)
+    redacted = _redact_postgres_password_assignments(redacted)
+    for secret in extra_secrets:
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
 
 
 def _build_safe_env() -> dict[str, str]:

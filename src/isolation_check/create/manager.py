@@ -71,6 +71,7 @@ class DryRunResult:
     plan: GeneratedEnvironmentPlan | None = None
     base_commit: str = ""
     raw_compose: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         if not self.valid or not self.plan or not self.spec:
@@ -116,6 +117,7 @@ class DryRunResult:
                 self.plan.env_rel_path,
                 self.plan.manifest_rel_path,
             ],
+            **({"warnings": self.warnings} if self.warnings else {}),
         }
 
 
@@ -134,6 +136,7 @@ class CreateResult:
     rolled_back: bool = False
     user_changes_preserved: bool = False
     exit_code: int = 0
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         if not self.success:
@@ -161,6 +164,7 @@ class CreateResult:
             "manifest_file": self.manifest_file,
             "app_port": self.app_port,
             "database_url_redacted": self.database_url_redacted,
+            **({"warnings": self.warnings} if self.warnings else {}),
         }
 
 
@@ -178,6 +182,7 @@ def perform_dry_run(spec: CreateSpec) -> DryRunResult:
             plan=plan,
             base_commit=base_commit,
             raw_compose=raw_compose,
+            warnings=list(validated.warnings),
         )
     except (SpecError, ValidationError, Exception) as exc:
         return DryRunResult(
@@ -238,6 +243,11 @@ def execute_dry_run(spec: CreateSpec) -> int:
         print(f"  - {spec.worktree_path / plan.manifest_rel_path}")
         print()
         print("Status: VALIDATION SUCCESSFUL")
+        if result.warnings:
+            print()
+            print("Warnings:")
+            for w in result.warnings:
+                print(f"  - {w}")
         print("Dry run complete. No files, worktrees, branches, or Docker resources were created or modified.")
         print("========================================================================")
 
@@ -246,95 +256,98 @@ def execute_dry_run(spec: CreateSpec) -> int:
 
 def perform_create(spec: CreateSpec) -> CreateResult:
     """Executes environment creation with rollback and recovery tracking."""
-    # 1. Pre-flight validation
-    dry = perform_dry_run(spec)
-    if not dry.valid or not dry.plan:
-        return CreateResult(
-            success=False,
-            environment=spec.name,
-            error=dry.error or "Validation failed",
-            exit_code=2,
-        )
-    plan = dry.plan
-    base_commit = dry.base_commit
-    raw_compose = dry.raw_compose
-
-    # 2. Concurrency lock and resource tracking for safe failure recovery
-    created_resources: list[tuple[str, Any]] = []
     env_dir = _get_managed_environments_dir(spec.repo)
+    registry_lock = env_dir / ".create-registry.lock"
     lock_file = env_dir / f".{spec.name}.create.lock"
 
     try:
-        with acquire_environment_lock(lock_file, spec.name, "create"):
-            try:
-                # Step A: Create worktree
-                create_worktree(spec.repo, spec.branch, spec.worktree_path, spec.base_ref)
-                created_resources.append(("worktree", spec.worktree_path))
-                created_resources.append(("branch", spec.branch))
-
-                # Step B: Exclude .isolation-check from git tracking in worktree
-                exclude_in_worktree(spec.worktree_path, ".isolation-check/")
-
-                # Step C: Write generated environment files
-                created_files = write_generated_environment_files(spec, plan, raw_compose, base_commit)
-                for f in created_files:
-                    created_resources.append(("file", f))
-
-                # Step D: Verify merged Compose model
-                from isolation_check.create.verify import verify_generated_environment
-                verify_generated_environment(spec, plan)
-
-                # Step E: Register managed environment record in repo
-                rec_file = register_managed_environment(spec, plan, base_commit)
-                created_resources.append(("record", rec_file))
-
+        with acquire_environment_lock(registry_lock, spec.name, "create-registry", timeout=60.0):
+            # 1. Pre-flight validation (serialized across concurrent creates to prevent name collisions)
+            dry = perform_dry_run(spec)
+            if not dry.valid or not dry.plan:
                 return CreateResult(
-                    success=True,
+                    success=False,
                     environment=spec.name,
-                    branch=spec.branch,
-                    worktree_path=str(spec.worktree_path),
-                    compose_project_name=plan.project_name,
-                    dedicated_volume=plan.dedicated_volume,
-                    manifest_file=str(spec.worktree_path / plan.manifest_rel_path),
-                    app_port=plan.app_port,
-                    database_url_redacted=plan.redacted_database_url,
-                    exit_code=0,
+                    error=dry.error or "Validation failed",
+                    exit_code=2,
                 )
+            plan = dry.plan
+            base_commit = dry.base_commit
+            raw_compose = dry.raw_compose
 
-            except Exception as exc:
-                err_msg = str(exc)
-                user_changes = has_uncommitted_changes(spec.worktree_path)
-                if user_changes:
+            # 2. Concurrency lock and resource tracking for safe failure recovery
+            created_resources: list[tuple[str, Any]] = []
+            with acquire_environment_lock(lock_file, spec.name, "create"):
+                try:
+                    # Step A: Create worktree
+                    create_worktree(spec.repo, spec.branch, spec.worktree_path, spec.base_ref)
+                    created_resources.append(("worktree", spec.worktree_path))
+                    created_resources.append(("branch", spec.branch))
+
+                    # Step B: Exclude .isolation-check from git tracking in worktree
+                    exclude_in_worktree(spec.worktree_path, ".isolation-check/")
+
+                    # Step C: Write generated environment files
+                    created_files = write_generated_environment_files(spec, plan, raw_compose, base_commit)
+                    for f in created_files:
+                        created_resources.append(("file", f))
+
+                    # Step D: Verify merged Compose model
+                    from isolation_check.create.verify import verify_generated_environment
+                    verify_generated_environment(spec, plan)
+
+                    # Step E: Register managed environment record in repo
+                    rec_file = register_managed_environment(spec, plan, base_commit)
+                    created_resources.append(("record", rec_file))
+
                     return CreateResult(
-                        success=False,
+                        success=True,
                         environment=spec.name,
-                        error=err_msg,
-                        worktree_path=str(spec.worktree_path),
                         branch=spec.branch,
-                        user_changes_preserved=True,
-                        exit_code=2,
+                        worktree_path=str(spec.worktree_path),
+                        compose_project_name=plan.project_name,
+                        dedicated_volume=plan.dedicated_volume,
+                        manifest_file=str(spec.worktree_path / plan.manifest_rel_path),
+                        app_port=plan.app_port,
+                        database_url_redacted=plan.redacted_database_url,
+                        exit_code=0,
+                        warnings=list(dry.warnings),
                     )
-                else:
-                    for res_type, res_val in reversed(created_resources):
-                        try:
-                            if res_type == "file" and isinstance(res_val, Path) and res_val.is_file():
-                                res_val.unlink()
-                            elif res_type == "record" and isinstance(res_val, Path) and res_val.is_file():
-                                res_val.unlink()
-                            elif res_type == "worktree" and isinstance(res_val, Path):
-                                remove_worktree(spec.repo, res_val, force=True)
-                            elif res_type == "branch" and isinstance(res_val, str):
-                                delete_branch(spec.repo, res_val, force=True)
-                        except Exception:
-                            pass
 
-                    return CreateResult(
-                        success=False,
-                        environment=spec.name,
-                        error=err_msg,
-                        rolled_back=True,
-                        exit_code=2,
-                    )
+                except Exception as exc:
+                    err_msg = str(exc)
+                    user_changes = has_uncommitted_changes(spec.worktree_path)
+                    if user_changes:
+                        return CreateResult(
+                            success=False,
+                            environment=spec.name,
+                            error=err_msg,
+                            worktree_path=str(spec.worktree_path),
+                            branch=spec.branch,
+                            user_changes_preserved=True,
+                            exit_code=2,
+                        )
+                    else:
+                        for res_type, res_val in reversed(created_resources):
+                            try:
+                                if res_type == "file" and isinstance(res_val, Path) and res_val.is_file():
+                                    res_val.unlink()
+                                elif res_type == "record" and isinstance(res_val, Path) and res_val.is_file():
+                                    res_val.unlink()
+                                elif res_type == "worktree" and isinstance(res_val, Path):
+                                    remove_worktree(spec.repo, res_val, force=True)
+                                elif res_type == "branch" and isinstance(res_val, str):
+                                    delete_branch(spec.repo, res_val, force=True)
+                            except Exception:
+                                pass
+
+                        return CreateResult(
+                            success=False,
+                            environment=spec.name,
+                            error=err_msg,
+                            rolled_back=True,
+                            exit_code=2,
+                        )
 
     except ConcurrencyLockError as exc:
         return CreateResult(
@@ -395,7 +408,14 @@ def execute_create(spec: CreateSpec) -> int:
         print()
         print("Verification:")
         print("  Merged Compose configuration verified successfully.")
-        print("  PostgreSQL storage and database connection isolated to this environment.")
+        if result.warnings:
+            print("  PostgreSQL storage and database connection isolated to this environment (host bind mounts remain shared).")
+            print()
+            print("Warnings:")
+            for w in result.warnings:
+                print(f"  - {w}")
+        else:
+            print("  PostgreSQL storage and database connection isolated to this environment.")
         print()
         print("To start this environment:")
         print(f"  isolation-check up {spec.name}")

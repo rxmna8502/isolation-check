@@ -96,6 +96,26 @@ class TestCreateGenerator(unittest.TestCase):
         manifest_text = manifest_file.read_text(encoding="utf-8")
         self.assertNotIn("supersecretpassword", manifest_text)
 
+    def test_generated_password_persisted_in_env_file_when_base_omits_it(self):
+        raw_no_pw = {
+            "services": {
+                "web": {"image": "node:20", "ports": ["3000:3000"]},
+                "db": {"image": "postgres:16"},
+            }
+        }
+        plan = plan_generated_environment(self.spec, raw_no_pw)
+        self.assertTrue(plan.db_password_generated)
+        self.assertTrue(len(plan.db_password) > 10)
+
+        write_generated_environment_files(self.spec, plan, raw_no_pw, base_commit="abcdef123456")
+        env_text = (self.wt / plan.env_rel_path).read_text(encoding="utf-8")
+        override_text = (self.wt / plan.override_compose_rel_path).read_text(encoding="utf-8")
+        manifest_text = (self.wt / plan.manifest_rel_path).read_text(encoding="utf-8")
+
+        self.assertIn(f"POSTGRES_PASSWORD={plan.db_password}", env_text)
+        self.assertIn(f"POSTGRES_PASSWORD: {plan.db_password}", override_text)
+        self.assertNotIn(plan.db_password, manifest_text)
+
 
 if __name__ == "__main__":
     unittest.main()

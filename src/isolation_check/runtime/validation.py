@@ -8,6 +8,7 @@ import subprocess
 from typing import Any
 
 from isolation_check.collect.compose import _build_safe_env
+from isolation_check.create.spec import SpecError, _validate_environment_name
 
 
 class OwnershipError(Exception):
@@ -110,6 +111,10 @@ def locate_and_validate_environment(
     """
     if not env_name or not env_name.strip():
         raise OwnershipError("Environment name cannot be empty.")
+    try:
+        _validate_environment_name(env_name)
+    except SpecError as exc:
+        raise OwnershipError(str(exc)) from exc
 
     # 1. Locate repository root
     repo_root = _resolve_repo_root(Path(repo_hint) if repo_hint else None)

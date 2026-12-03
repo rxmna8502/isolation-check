@@ -479,6 +479,42 @@ class TestGetStartedWizard(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsInstance(app.screen, HomeScreen)
 
+    async def test_get_started_slow_prereqs_worker_after_pop_screen_no_crash(self) -> None:
+        """Regression test: slow prereq worker finishing after GetStartedScreen is popped must not raise NoMatches."""
+        import threading
+        from unittest.mock import patch
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_prereqs():
+            started.set()
+            release.wait(timeout=5.0)
+            return []
+
+        app = IsolationCheckApp()
+        with patch("isolation_check.tui.screens.get_started.check_all_prerequisites", side_effect=slow_prereqs):
+            async with app.run_test(size=(120, 60)) as pilot:
+                await pilot.press("1")
+                screen = app.screen
+                self.assertIsInstance(screen, GetStartedScreen)
+
+                # Advance to Step 2 so _check_prereqs_action starts in background thread
+                screen.query_one("#btn-step1-next").scroll_visible()
+                await pilot.pause()
+                await pilot.click("#btn-step1-next")
+                self.assertTrue(started.wait(timeout=3.0))
+
+                # Exit GetStartedScreen back to HomeScreen before prereqs worker finishes
+                await pilot.press("escape")  # Step 2 -> Step 1
+                await pilot.press("escape")  # Step 1 -> HomeScreen
+                await pilot.pause()
+                self.assertIsInstance(app.screen, HomeScreen)
+
+                # Release worker so call_from_thread(_update_ui) executes on UI loop
+                release.set()
+                await pilot.pause(0.1)
+
     async def test_get_started_failed_repository_validation_and_details(self) -> None:
         """Requirement: summarize errors in plain language, put sanitized technical output behind Show details."""
         app = IsolationCheckApp()

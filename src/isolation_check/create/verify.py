@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-from isolation_check.collect.compose import _build_safe_env
+from isolation_check.collect.compose import _build_safe_env, redact_secrets
 from isolation_check.create.generator import GeneratedEnvironmentPlan
 from isolation_check.create.spec import CreateSpec
 
@@ -52,7 +52,8 @@ def verify_generated_environment(
         raise VerificationError("Compose verification timed out after 30 seconds.") from exc
 
     if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip() or f"Exited with code {proc.returncode}"
+        raw_err = proc.stderr.strip() or proc.stdout.strip() or f"Exited with code {proc.returncode}"
+        err = redact_secrets(raw_err, [plan.db_password, plan.database_url])
         raise VerificationError(f"Merged Compose configuration is invalid: {err}")
 
     try:

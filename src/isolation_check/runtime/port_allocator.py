@@ -23,8 +23,9 @@ from pathlib import Path
 import re
 import socket
 from typing import Sequence
+import uuid
 
-from isolation_check.runtime.concurrency import _is_pid_alive
+from isolation_check.runtime.concurrency import get_process_start_time, is_lock_abandoned
 
 DEFAULT_PORT_START = 10001
 MAX_PORT_RANGE = 65535
@@ -62,6 +63,9 @@ def reserve_loopback_port(repo_root: Path, port: int, env_name: str) -> bool:
                 "port": port,
                 "env_name": env_name,
                 "pid": os.getpid(),
+                "process_start_time": get_process_start_time(os.getpid()),
+                "host": socket.gethostname(),
+                "owner_token": uuid.uuid4().hex,
                 "reserved_at": datetime.now(timezone.utc).isoformat(),
             }, indent=2).encode("utf-8")
             os.write(fd, payload)
@@ -73,9 +77,9 @@ def reserve_loopback_port(repo_root: Path, port: int, env_name: str) -> bool:
                 data = json.loads(raw)
                 if data.get("env_name") == env_name:
                     return True
-                res_pid = data.get("pid")
-                if isinstance(res_pid, int) and not _is_pid_alive(res_pid):
-                    # Stale reservation from a dead process, reclaim it
+                abandoned, _ = is_lock_abandoned(data)
+                if abandoned:
+                    # Stale reservation from a dead or PID-reused process, reclaim it
                     res_file.unlink(missing_ok=True)
                     continue
             except Exception:
@@ -120,7 +124,7 @@ def collect_active_runtime_ports(repo_root: Path) -> set[int]:
                 state_file = wt_path / ".isolation-check" / "runtime-state.json"
                 if state_file.is_file():
                     state_data = json.loads(state_file.read_text(encoding="utf-8"))
-                    if state_data.get("status") == "RUNNING":
+                    if state_data.get("status") in ("RUNNING", "PARTIAL"):
                         port = state_data.get("host_port")
                         if isinstance(port, int) and 1 <= port <= 65535:
                             active_ports.add(port)
@@ -134,8 +138,8 @@ def collect_active_runtime_ports(repo_root: Path) -> set[int]:
             try:
                 raw = p_file.read_text(encoding="utf-8")
                 data = json.loads(raw)
-                res_pid = data.get("pid")
-                if isinstance(res_pid, int) and not _is_pid_alive(res_pid):
+                abandoned, _ = is_lock_abandoned(data)
+                if abandoned:
                     p_file.unlink(missing_ok=True)
                     continue
                 p_val = int(p_file.stem)

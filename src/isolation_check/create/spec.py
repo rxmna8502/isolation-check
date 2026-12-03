@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 from pathlib import Path
 import re
 import tomllib
 from typing import Any
+
+MAX_ENV_NAME_LENGTH = 128
+MAX_CANONICAL_PROJECT_LENGTH = 48
+_CANONICAL_PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 class SpecError(Exception):
@@ -32,14 +37,21 @@ class CreateSpec:
     config_path: Path | None = None
 
     def sanitize_compose_project_name(self) -> str:
-        """Derives a safe Compose project name from the environment name."""
-        # Lowercase, replace non-alphanumeric (except hyphens/underscores) with underscores
+        """Derives a deterministic, collision-resistant Compose project name from the environment name.
+
+        Canonical names matching ^[a-z0-9][a-z0-9_-]*$ within MAX_CANONICAL_PROJECT_LENGTH
+        map directly to themselves (bijective and backward-compatible). Names containing
+        dots, uppercase letters, or exceeding the canonical length receive a deterministic
+        8-hex-character SHA-256 suffix computed from the exact raw name.
+        """
+        if _CANONICAL_PROJECT_RE.fullmatch(self.name) and len(self.name) <= MAX_CANONICAL_PROJECT_LENGTH:
+            return self.name
+
         cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", self.name).lower()
-        # Ensure it does not start with special characters
-        cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned)
-        if not cleaned:
-            cleaned = "env"
-        return cleaned
+        cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned) or "env"
+        prefix = cleaned[:38].rstrip("_-") or "env"
+        digest = hashlib.sha256(self.name.encode("utf-8")).hexdigest()[:8]
+        return f"{prefix}-{digest}"
 
     def dedicated_volume_name(self) -> str:
         """Computes the dedicated PostgreSQL volume name."""
@@ -49,6 +61,10 @@ class CreateSpec:
 def _validate_environment_name(name: str) -> None:
     if not name or not name.strip():
         raise SpecError("Environment name cannot be empty.")
+    if len(name) > MAX_ENV_NAME_LENGTH:
+        raise SpecError(
+            f"Environment name '{name[:32]}...' exceeds maximum supported length of {MAX_ENV_NAME_LENGTH} characters."
+        )
     if "/" in name or "\\" in name or ".." in name:
         raise SpecError(f"Environment name '{name}' contains invalid path characters.")
     if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", name):

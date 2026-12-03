@@ -7,7 +7,7 @@ import re
 import subprocess
 from typing import Any, NamedTuple
 
-from isolation_check.collect.compose import _build_safe_env
+from isolation_check.collect.compose import _build_safe_env, redact_secrets
 from isolation_check.create.spec import CreateSpec
 from isolation_check.create.worktree import (
     branch_exists,
@@ -132,6 +132,7 @@ def validate_postgres_service_definition(service_name: str, service_cfg: dict[st
 class ValidatedConfig(NamedTuple):
     raw_compose: dict[str, Any]
     app_port: int
+    warnings: tuple[str, ...] = ()
 
 
 def _get_managed_environments_dir(repo: Path) -> Path:
@@ -181,7 +182,7 @@ def collect_raw_compose_config(repo: Path, compose_files: list[str]) -> dict[str
         raise ValidationError("Compose configuration collection timed out after 30 seconds.") from exc
 
     if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip() or f"Exited with code {proc.returncode}"
+        err = redact_secrets(proc.stderr.strip() or proc.stdout.strip() or f"Exited with code {proc.returncode}")
         raise ValidationError(f"Docker Compose failed to validate configuration files: {err}")
 
     try:
@@ -268,6 +269,77 @@ def infer_or_validate_app_port(
     return next(iter(candidates))
 
 
+def _detect_bind_mounts(services: dict[str, Any]) -> tuple[str, ...]:
+    """Detects host bind mounts across all services and returns non-isolation warnings."""
+    warnings: list[str] = []
+    for svc_name, svc_cfg in services.items():
+        if not isinstance(svc_cfg, dict):
+            continue
+        for vol in svc_cfg.get("volumes") or []:
+            is_bind = False
+            src = ""
+            tgt = ""
+            if isinstance(vol, dict):
+                if str(vol.get("type") or "").lower() == "bind":
+                    is_bind = True
+                    src = str(vol.get("source") or "")
+                    tgt = str(vol.get("target") or "")
+            elif isinstance(vol, str):
+                stripped = vol.strip()
+                if len(stripped) >= 3 and stripped[0].isalpha() and stripped[1] == ":" and stripped[2] in ("\\", "/"):
+                    parts = stripped[2:].split(":")
+                    if len(parts) >= 2:
+                        is_bind = True
+                        src = stripped[:2] + parts[0].strip()
+                        tgt = parts[1].strip()
+                else:
+                    parts = stripped.split(":")
+                    if len(parts) >= 2:
+                        src = parts[0].strip()
+                        tgt = parts[1].strip()
+                        if src.startswith((".", "/", "~")):
+                            is_bind = True
+            if is_bind:
+                warnings.append(
+                    f"Host bind mount in service '{svc_name}' ({src} -> {tgt}) is NOT isolated between environments."
+                )
+    return tuple(warnings)
+
+
+def _db_has_fixed_host_port(db_cfg: dict[str, Any]) -> bool:
+    """Returns True if db_service declares any fixed published host port."""
+    for p in db_cfg.get("ports") or []:
+        if isinstance(p, dict):
+            pub = p.get("published")
+            if pub is not None and str(pub).strip() not in ("", "0"):
+                return True
+        elif isinstance(p, str):
+            s = p.split("/", 1)[0].strip()
+            parts = s.split(":")
+            if len(parts) >= 2:
+                pub = parts[-2].strip()
+                if pub and pub != "0":
+                    return True
+    return False
+
+
+def _get_db_data_volume_keys(db_cfg: dict[str, Any]) -> set[str]:
+    """Returns top-level volume keys mounted by db_service at PostgreSQL data directories."""
+    keys: set[str] = set()
+    for vol in db_cfg.get("volumes") or []:
+        if isinstance(vol, dict):
+            tgt = str(vol.get("target") or "")
+            src = str(vol.get("source") or "")
+            if src and (tgt.startswith("/var/lib/postgresql") or tgt.startswith("/data")):
+                keys.add(src)
+        elif isinstance(vol, str) and ":" in vol:
+            src, rest = vol.split(":", 1)
+            tgt = rest.split(":", 1)[0]
+            if src and (tgt.startswith("/var/lib/postgresql") or tgt.startswith("/data")):
+                keys.add(src)
+    return keys
+
+
 def validate_spec_and_config(spec: CreateSpec) -> ValidatedConfig:
     """Validates the create specification, git state, and Compose configuration.
 
@@ -309,13 +381,38 @@ def validate_spec_and_config(spec: CreateSpec) -> ValidatedConfig:
             "Choose a different environment name or remove the conflicting branch."
         )
 
-    # 5. Refuse existing managed environment record
+    # 5. Refuse existing managed environment record or project/volume name collision
     if is_managed_environment_recorded(spec.repo, spec.name):
         rec_file = _get_managed_environments_dir(spec.repo) / f"{spec.name}.json"
         raise ValidationError(
             f"A managed environment record for '{spec.name}' already exists at {rec_file}. "
             "Remove or clean up the existing environment record before recreating."
         )
+
+    env_dir = _get_managed_environments_dir(spec.repo)
+    if env_dir.is_dir():
+        candidate_project = spec.sanitize_compose_project_name()
+        candidate_volume = spec.dedicated_volume_name()
+        for rec_path in sorted(env_dir.glob("*.json")):
+            try:
+                rec_data = json.loads(rec_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(rec_data, dict):
+                continue
+            existing_name = rec_data.get("name")
+            if existing_name == spec.name:
+                continue
+            if rec_data.get("compose_project_name") == candidate_project:
+                raise ValidationError(
+                    f"Environment '{spec.name}' resolves to Compose project name '{candidate_project}', "
+                    f"which collides with existing managed environment '{existing_name}'."
+                )
+            if rec_data.get("dedicated_volume") == candidate_volume:
+                raise ValidationError(
+                    f"Environment '{spec.name}' resolves to dedicated volume '{candidate_volume}', "
+                    f"which collides with existing managed environment '{existing_name}'."
+                )
 
     # 6. Validate Compose configuration files and collect canonical model
     raw_compose = collect_raw_compose_config(spec.repo, spec.compose_files)
@@ -345,7 +442,8 @@ def validate_spec_and_config(spec: CreateSpec) -> ValidatedConfig:
     if db_err:
         raise ValidationError(db_err)
 
-    # 11. Refuse external storage drivers / external volumes
+    # 11. Refuse external storage drivers, external volumes, and fixed-name non-DB volumes
+    db_data_vol_keys = _get_db_data_volume_keys(db_cfg)
     top_volumes = raw_compose.get("volumes") or {}
     if isinstance(top_volumes, dict):
         for vol_key, vol_meta in top_volumes.items():
@@ -361,6 +459,19 @@ def validate_spec_and_config(spec: CreateSpec) -> ValidatedConfig:
                         f"Unsupported configuration: Volume '{vol_key}' uses custom storage driver '{driver}'. "
                         "Only local volumes are supported for environment isolation."
                     )
+                explicit_name = vol_meta.get("name")
+                if explicit_name and vol_key not in db_data_vol_keys:
+                    raise ValidationError(
+                        f"Unsupported configuration: Non-database volume '{vol_key}' specifies explicit fixed name '{explicit_name}'. "
+                        "Fixed named volumes on non-database services are shared across environments."
+                    )
+
+    # 11b. Refuse publish_db=True when db_service declares fixed host ports
+    if spec.publish_db and _db_has_fixed_host_port(db_cfg):
+        raise ValidationError(
+            f"Unsupported configuration: PostgreSQL service '{spec.db_service}' declares fixed host port(s) while publish_db=true. "
+            "Fixed database host ports collide across parallel environments. Disable publish_db (publish_db = false) or remove the fixed host port mapping."
+        )
 
     # 12. Refuse fixed container names on any service
     for svc_name, svc_cfg in services.items():
@@ -404,4 +515,7 @@ def validate_spec_and_config(spec: CreateSpec) -> ValidatedConfig:
     app_cfg = services[spec.app_service]
     resolved_app_port = infer_or_validate_app_port(app_cfg, spec.app_service, spec.app_port)
 
-    return ValidatedConfig(raw_compose=raw_compose, app_port=resolved_app_port)
+    # 16. Detect host bind mounts (warn clearly that they are not isolated)
+    warnings = _detect_bind_mounts(services)
+
+    return ValidatedConfig(raw_compose=raw_compose, app_port=resolved_app_port, warnings=warnings)

@@ -100,6 +100,74 @@ db_env_var = "OLD_URL"
             self.assertEqual(spec.db_env_var, "NEW_URL")
             self.assertEqual(spec.app_service, "api")
 
+    def test_collision_resistant_project_and_volume_naming(self):
+        variants = ["env.a", "env_a", "env-a", "Env.A", "Env_A", "Env-A"]
+        projects = []
+        volumes = []
+        for name in variants:
+            spec = load_spec_from_cli(
+                name=name,
+                repo_arg=".",
+                compose_files_arg=["compose.yaml"],
+                app_service_arg="web",
+                db_service_arg="db",
+                db_env_var_arg="DATABASE_URL",
+            )
+            proj = spec.sanitize_compose_project_name()
+            vol = spec.dedicated_volume_name()
+            self.assertRegex(proj, r"^[a-z0-9][a-z0-9_-]*$")
+            self.assertLessEqual(len(vol), 63)
+            projects.append(proj)
+            volumes.append(vol)
+
+        self.assertEqual(len(set(projects)), len(variants))
+        self.assertEqual(len(set(volumes)), len(variants))
+
+    def test_max_length_names_do_not_collide_and_excess_length_rejected(self):
+        base = "a" * 120
+        name1 = base + "1"
+        name2 = base + "2"
+        max_name = "b" * 128
+
+        spec1 = load_spec_from_cli(
+            name=name1,
+            repo_arg=".",
+            compose_files_arg=["compose.yaml"],
+            app_service_arg="web",
+            db_service_arg="db",
+            db_env_var_arg="DATABASE_URL",
+        )
+        spec2 = load_spec_from_cli(
+            name=name2,
+            repo_arg=".",
+            compose_files_arg=["compose.yaml"],
+            app_service_arg="web",
+            db_service_arg="db",
+            db_env_var_arg="DATABASE_URL",
+        )
+        spec_max = load_spec_from_cli(
+            name=max_name,
+            repo_arg=".",
+            compose_files_arg=["compose.yaml"],
+            app_service_arg="web",
+            db_service_arg="db",
+            db_env_var_arg="DATABASE_URL",
+        )
+
+        self.assertNotEqual(spec1.sanitize_compose_project_name(), spec2.sanitize_compose_project_name())
+        self.assertNotEqual(spec1.dedicated_volume_name(), spec2.dedicated_volume_name())
+        self.assertLessEqual(len(spec_max.dedicated_volume_name()), 63)
+
+        with self.assertRaises(SpecError):
+            load_spec_from_cli(
+                name="c" * 129,
+                repo_arg=".",
+                compose_files_arg=["compose.yaml"],
+                app_service_arg="web",
+                db_service_arg="db",
+                db_env_var_arg="DATABASE_URL",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

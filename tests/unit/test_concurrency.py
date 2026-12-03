@@ -219,6 +219,96 @@ class TestConcurrency(unittest.TestCase):
         self.assertTrue(10001 <= allocated_ports[0] <= 65535)
         self.assertTrue(10001 <= allocated_ports[1] <= 65535)
 
+    def test_port_reservation_pid_reuse_reclaimed(self):
+        current_pid = os.getpid()
+        real_start = get_process_start_time(current_pid)
+        if real_start is None:
+            self.skipTest("Process start time tracking not supported on this platform.")
+
+        ports_dir = self.tmp_path / ".isolation-check" / "ports"
+        ports_dir.mkdir(parents=True, exist_ok=True)
+        res_file = ports_dir / "10055.json"
+        res_file.write_text(
+            json.dumps({
+                "port": 10055,
+                "env_name": "stale-env",
+                "pid": current_pid,
+                "process_start_time": "mismatched-start-time-999999",
+                "host": socket.gethostname(),
+            }),
+            encoding="utf-8",
+        )
+        self.assertTrue(reserve_loopback_port(self.tmp_path, 10055, "new-env"))
+        updated = json.loads(res_file.read_text(encoding="utf-8"))
+        self.assertEqual(updated["env_name"], "new-env")
+
+    def test_partial_runtime_state_port_included_in_active_ports(self):
+        from isolation_check.runtime.port_allocator import collect_active_runtime_ports
+
+        wt = self.tmp_path / "wt-partial"
+        (self.tmp_path / ".isolation-check" / "environments").mkdir(parents=True, exist_ok=True)
+        (wt / ".isolation-check").mkdir(parents=True, exist_ok=True)
+        (self.tmp_path / ".isolation-check" / "environments" / "env-partial.json").write_text(
+            json.dumps({"name": "env-partial", "worktree_path": str(wt)}),
+            encoding="utf-8",
+        )
+        (wt / ".isolation-check" / "runtime-state.json").write_text(
+            json.dumps({"status": "PARTIAL", "host_port": 10088}),
+            encoding="utf-8",
+        )
+        self.assertIn(10088, collect_active_runtime_ports(self.tmp_path))
+
+    def test_stale_empty_lock_file_reclaimed(self):
+        lock_file = self.tmp_path / "empty.lock"
+        lock_file.write_text("", encoding="utf-8")
+        old_mtime = 1000000.0
+        os.utime(lock_file, (old_mtime, old_mtime))
+
+        with acquire_environment_lock(lock_file, "env-empty", "up"):
+            self.assertTrue(lock_file.is_file())
+            data = json.loads(lock_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["environment"], "env-empty")
+
+    def test_exited_child_with_open_handle_reclaimed(self):
+        import subprocess
+        import sys
+        from isolation_check.runtime.concurrency import _is_pid_alive
+
+        lock_file = self.tmp_path / "open_handle.lock"
+        holder_code = (
+            "import sys, time; "
+            "from pathlib import Path; "
+            "from isolation_check.runtime.concurrency import acquire_environment_lock; "
+            "ctx = acquire_environment_lock(Path(sys.argv[1]), 'victim', 'up'); "
+            "ctx.__enter__(); "
+            "print('LOCKED', flush=True); "
+            "time.sleep(30)"
+        )
+        src_dir = str(Path(__file__).resolve().parents[2] / "src")
+        child_env = {**os.environ, "PYTHONPATH": f"{src_dir}{os.pathsep}{os.environ.get('PYTHONPATH', '')}".strip(os.pathsep)}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", holder_code, str(lock_file)],
+            stdout=subprocess.PIPE,
+            text=True,
+            env=child_env,
+        )
+        try:
+            assert proc.stdout is not None
+            self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+            proc.kill()
+            proc.wait(timeout=5)
+            # Keep proc (and its OS process handle) open while checking liveness and reclaiming lock
+            self.assertFalse(_is_pid_alive(proc.pid))
+            with acquire_environment_lock(lock_file, "rescuer", "up", timeout=2.0):
+                data = json.loads(lock_file.read_text(encoding="utf-8"))
+                self.assertEqual(data["environment"], "rescuer")
+        finally:
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

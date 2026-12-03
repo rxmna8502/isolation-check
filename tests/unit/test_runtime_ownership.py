@@ -178,6 +178,35 @@ class TestRuntimeOwnershipValidation(unittest.TestCase):
             )
         self.assertIn("belongs to project 'foreign-project', not expected project 'feature-x'", str(ctx.exception))
 
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    def test_invalid_env_name_traversal_rejected_before_fs_access(self, mock_repo_root):
+        for bad_name in ("../escape", "sub/env", "sub\\env", ".."):
+            with self.assertRaises(OwnershipError):
+                locate_and_validate_environment(self.repo, bad_name)
+        mock_repo_root.assert_not_called()
+
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_missing_compose_project_label_rejected(self, mock_cmd):
+        mock_cmd.return_value = (
+            0,
+            json.dumps([
+                {
+                    "Name": "unlabeled-container",
+                    "Service": "web",
+                    "Labels": {},
+                }
+            ]),
+            "",
+        )
+        with self.assertRaises(OwnershipError) as ctx:
+            _inspect_compose_containers(
+                self.wt,
+                "feature-x",
+                ["compose.yaml"],
+                ".isolation-check/compose.override.yaml",
+            )
+        self.assertIn("missing required 'com.docker.compose.project' ownership label", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

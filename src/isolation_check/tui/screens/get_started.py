@@ -278,6 +278,19 @@ class GetStartedScreen(Screen[None]):
         self._set_step(1)
         self._verify_repo_action()
 
+    def on_unmount(self) -> None:
+        """Cancel background workers when the screen is unmounted."""
+        self.workers.cancel_all()
+
+    def _is_screen_active(self) -> bool:
+        """Return True while this screen is mounted, attached, and on the app screen stack."""
+        if not self.is_mounted or not self.is_attached:
+            return False
+        try:
+            return self in self.app.screen_stack
+        except Exception:
+            return False
+
     def action_go_back(self) -> None:
         """Handles escape key: goes back one step or exits to home."""
         if self.current_step > 1:
@@ -516,10 +529,10 @@ class GetStartedScreen(Screen[None]):
     # -------------------------------------------------------------------------
     # Step 2: Prerequisites Logic
     # -------------------------------------------------------------------------
-    @work(thread=True)
+    @work(thread=True, exclusive=True)
     def _check_prereqs_action(self) -> None:
         def _set_status(txt: str) -> None:
-            if not self.is_mounted:
+            if not self._is_screen_active():
                 return
             self.query_one("#static-prereqs-summary", Static).update(txt)
 
@@ -531,7 +544,7 @@ class GetStartedScreen(Screen[None]):
         passed = [p for p in prereqs if p.status == "PASS"]
 
         def _update_ui() -> None:
-            if not self.is_mounted:
+            if not self._is_screen_active():
                 return
             self.prereqs_results = prereqs
             self.prereqs_checked = True
@@ -605,10 +618,10 @@ class GetStartedScreen(Screen[None]):
     # -------------------------------------------------------------------------
     # Step 3: Compose Files & Services Logic
     # -------------------------------------------------------------------------
-    @work(thread=True)
+    @work(thread=True, exclusive=True)
     def _inspect_compose_action(self) -> None:
         def _set_status(msg: str) -> None:
-            if not self.is_mounted:
+            if not self._is_screen_active():
                 return
             try:
                 self.query_one("#lbl-compose-status", Label).update(msg)
@@ -628,7 +641,7 @@ class GetStartedScreen(Screen[None]):
         services, ports_map, summaries, err = inspect_compose_definition(self.repo_path, files)
 
         def _update_ui() -> None:
-            if not self.is_mounted:
+            if not self._is_screen_active():
                 return
             try:
                 status_lbl = self.query_one("#lbl-compose-status", Label)

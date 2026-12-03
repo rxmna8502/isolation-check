@@ -128,11 +128,23 @@ def _is_pid_alive(pid: int) -> bool:
         return False
     if sys.platform == "win32":
         import ctypes
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         SYNCHRONIZE = 0x00100000
-        process = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+        ERROR_ACCESS_DENIED = 5
+        STILL_ACTIVE = 259
+        WAIT_TIMEOUT = 0x00000102
+        process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if process != 0:
-            kernel32.CloseHandle(process)
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code)):
+                    if exit_code.value != STILL_ACTIVE:
+                        return False
+                return kernel32.WaitForSingleObject(process, 0) == WAIT_TIMEOUT
+            finally:
+                kernel32.CloseHandle(process)
+        if ctypes.get_last_error() == ERROR_ACCESS_DENIED:
             return True
         return False
     else:
@@ -230,16 +242,26 @@ def acquire_environment_lock(
             acquired = True
             break
         except FileExistsError:
-            # Read existing lock data
+            # Read existing lock data (retry briefly if creator is between os.open and os.write)
             lock_data: dict[str, Any] = {}
-            for _ in range(2):
+            for _ in range(5):
                 try:
                     raw = path.read_text(encoding="utf-8")
                     if raw.strip():
                         lock_data = json.loads(raw)
                         break
                 except Exception:
-                    time.sleep(0.02)
+                    pass
+                time.sleep(0.02)
+
+            if not lock_data:
+                try:
+                    age = time.time() - path.stat().st_mtime
+                    if age > 2.0:
+                        path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
 
             last_lock_data = lock_data
             abandoned, reason = is_lock_abandoned(lock_data)

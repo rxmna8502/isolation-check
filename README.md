@@ -229,8 +229,8 @@ isolation-check down <environment-name> [--json]
 4. **Git Hook Isolation:** All tool-managed Git operations pass `-c core.hooksPath=/dev/null` to prevent repository hooks from running unexpectedly.
 5. **No Tracked File Modification:** Tracked repository files, base Compose files, and `.env` files are never edited or overwritten.
 6. **Path Boundary Validation:** Manifest paths, override paths, and base Compose files are checked against canonical worktree boundaries. Path traversal (`..`) and symlink escapes outside the worktree are strictly rejected.
-7. **Secret Redaction:** Passwords and tokens never appear in terminal output, error messages, or JSON reports.
-8. **Restrictive File Modes:** Credentials and runtime state are written with restrictive permissions (`mode 0600`).
+7. **Secret Redaction:** Best-effort redaction scrubs known `POSTGRES_PASSWORD` assignments, PostgreSQL URIs, and explicit secret values from terminal output, error messages, and JSON reports.
+8. **Restrictive File Modes:** Credentials and runtime state are written with restrictive permissions (`mode 0600` on POSIX; Windows does not enforce POSIX mode bits).
 
 ---
 

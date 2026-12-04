@@ -19,7 +19,7 @@ Only the latest development alpha version and the `main` branch receive security
 ## Credential Storage & Secret Redaction
 
 - Generated PostgreSQL passwords and `DATABASE_URL` values are written only to `.isolation-check/isolation.env` and `.isolation-check/compose.override.yaml` (created with `0600` mode on POSIX) and are excluded from `manifest.json`, `runtime-state.json`, and status reports.
-- `redact_secrets()` scrubs `POSTGRES_PASSWORD` assignments (unquoted, single-quoted, and double-quoted including escaped quotes), PostgreSQL URIs (falling back to full-URL `[REDACTED]` if malformed or ambiguous), and explicit secret values from validation, verification, and lifecycle error output.
+- `redact_secrets()` scrubs `POSTGRES_PASSWORD` assignments (unquoted, single-quoted, and double-quoted including escaped quotes), PostgreSQL URIs (falling back to full-URL `[REDACTED]` if malformed or ambiguous), and explicit secret values from validation, verification, and lifecycle error output. Redaction is best-effort for supported patterns and does not guarantee that arbitrary or custom secret formats in third-party output can never leak.
 
 ## Reporting a Vulnerability
 

@@ -87,7 +87,7 @@ isolation-check
 - **`q`**: Quit the application safely.
 
 ### TUI Workflows
-1. **Get started**: A 7-step wizard that resolves your Git repository, tests prerequisites, inspects Compose files and service ports, and previews the proposed `isolation-check.toml` before writing.
+1. **Get started**: A 5-step sequential wizard that resolves your Git repository, tests prerequisites, inspects Compose files and service mappings/ports, configures connection settings, and previews the proposed `isolation-check.toml` diff before writing.
 2. **Create an environment**: A dedicated creation form enforcing dry-run validation first, displaying the calculated plan and loopback port bindings, redacting passwords, and requiring explicit confirmation before creating the Git worktree.
 3. **Manage environments**: Lists registered environments with observed Docker state, application URL, and container health. Provides detailed inspection, non-destructive start (`up`), and stop (`down` with confirmation confirming named volumes and database records are preserved).
 4. **Check for collisions**: Audits two Compose directories or files, rendering structured findings (`VOL001`, `PORT001`, `COVERAGE`) with distinct PASS, WARN, FAIL, and UNKNOWN badges and audit scope disclaimers.
@@ -163,12 +163,16 @@ All TOML settings can be overridden at the command line using flags (e.g. `--app
 ### 1. `create` (Environment Preparation)
 Creates a new Git worktree, branch, dedicated PostgreSQL volume, and loopback port override:
 ```bash
-isolation-check create <environment-name> [--dry-run] [--app-port <port>]
+isolation-check create <environment-name> [--dry-run] [--app-port <port>] [--format {text,json}]
 ```
+Supported flags include `--repo`, `--base-ref`, `--branch`, `--worktree-path`, `-f/--compose-file` (repeatable), `--app-service`, `--db-service`, `--db-env-var`, `--app-port`, `--publish-db`, `--config`, `--dry-run`, and `--format {text,json}`.
+
 - Creates untracked directory `.isolation-check/` in the new worktree (automatically added to `.git/info/exclude`).
-- Writes `.isolation-check/compose.override.yaml` (mode `0600`).
-- Writes `.isolation-check/manifest.json` (ownership manifest with schema version 1).
-- Writes `.isolation-check/isolation.env` containing isolated database connection credentials.
+- Writes `.isolation-check/compose.override.yaml` (mode `0600` on POSIX).
+- Writes `.isolation-check/manifest.json` (ownership manifest with schema version 1, no credentials).
+- Writes `.isolation-check/isolation.env` (mode `0600` on POSIX) containing the isolated database connection URL and any generated `POSTGRES_PASSWORD`.
+- Rejects explicit fixed `name:` on non-database top-level volumes and rejects `--publish-db` / `publish_db = true` when `db_service` declares fixed host ports.
+- Emits explicit warnings when host bind mounts are declared, noting that bind mounts are not isolated between environments.
 - **Does not pre-allocate a host port:** Port allocation is deferred to `up` time.
 
 ### 2. `check` (Configuration Audit)
@@ -304,12 +308,14 @@ To avoid dangerous side effects, `isolation-check` will **never**:
 
 ---
 
-## Known Limitations
+## Known Limitations & Isolation Boundaries
+
+`isolation-check` isolates **development environment state** (separate Git worktrees, Compose project names, dedicated PostgreSQL volumes, and dynamic `127.0.0.1` application ports). It does **not** provide VM-level or complete host/container security isolation against a shared Docker daemon, shared host kernel, or host filesystem bind mounts.
 
 - **Single Application Service:** Multi-service architectures where multiple distinct services require host port mapping are not yet supported.
-- **PostgreSQL Only:** Automated dedicated volume segregation is currently implemented for PostgreSQL.
-- **Bind Mounts:** Host filesystem directory mounts (`./src:/app`) are outside collision detection coverage.
-- **Destructive Destroy:** Automated cleanup of dedicated database volumes (`destroy`) is planned for a future milestone.
+- **PostgreSQL Only:** Automated dedicated volume segregation is currently implemented only for the official `postgres` image distribution.
+- **Bind Mounts:** During `create` and `--dry-run`, host bind mounts (short-form Linux/relative/Windows drive-letter paths and long-form `type: bind`) trigger non-isolation warnings. During `check`, bind mounts are reported as `UNKNOWN` (`COVERAGE`) rather than evaluated for path overlap.
+- **Database Volume Persistence & Non-Destructive `down`:** `isolation-check down` runs `docker compose down` without `-v`/`--volumes` and rejects `-v`/`--volumes` with exit code `2`. Dedicated PostgreSQL volumes and worktree files are always preserved; automated `destroy` is not implemented in this release.
 
 ---
 

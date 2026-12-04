@@ -16,7 +16,7 @@ All contributors and participants agree to abide by our [Code of Conduct](CODE_O
 
 ### Prerequisites
 - Python 3.11 or higher
-- Git 2.30 or higher
+- Git 2.20 or higher
 - Docker Compose v2.20+ (optional for unit tests, required for Compose rendering and integration tests)
 
 ### Local Environment
@@ -42,12 +42,17 @@ All contributors and participants agree to abide by our [Code of Conduct](CODE_O
 
 4. Run the test suite:
    ```bash
-   python -m unittest discover -s tests -v
+   # Standard library unittest (matches .github/workflows/ci.yml):
+   python -m unittest discover tests -v
+
+   # Or with pytest if installed in your environment (matches .github/workflows/linux-tests.yml):
+   python -m pytest -q -rs
    ```
 
-5. Build the source distribution and wheel:
+5. Build and check the source distribution and wheel:
    ```bash
    python -m build
+   python -m twine check dist/*
    ```
 
 ---
@@ -55,7 +60,7 @@ All contributors and participants agree to abide by our [Code of Conduct](CODE_O
 ## Coding Guidelines & Safety Rules
 
 1. **Maintain Minimal Dependencies:**
-   `isolation-check` core CLI has zero third-party runtime dependencies. Do not add runtime dependencies without prior discussion.
+   Runtime dependencies in `pyproject.toml` are intentionally minimal (`textual>=0.80.0` and `packaging>=23.0`; `[project.optional-dependencies] dev` provides `build>=1.0.0` and `twine>=4.0.0`). Do not add new dependencies without prior discussion.
 
 2. **Security & Subprocess Safety:**
    - Never use `shell=True` in `subprocess` calls.
@@ -77,7 +82,7 @@ All contributors and participants agree to abide by our [Code of Conduct](CODE_O
 ## Submitting Pull Requests
 
 1. Fork the repository and create a branch from `main`.
-2. Ensure all tests pass (`python -m unittest discover tests`).
+2. Ensure all tests pass (`python -m unittest discover tests -v` or `python -m pytest -q -rs`).
 3. Add deterministic unit tests covering any new logic or bug fixes.
 4. Keep commits focused and provide descriptive commit messages following Conventional Commits (`feat: ...`, `fix: ...`, `docs: ...`, `test: ...`).
 5. Open a Pull Request referencing the PR template.

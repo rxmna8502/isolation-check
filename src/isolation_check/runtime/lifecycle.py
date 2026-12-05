@@ -12,7 +12,12 @@ import sys
 from typing import Any
 
 from isolation_check.collect.compose import _build_safe_env, redact_secrets
-from isolation_check.runtime.capabilities import ComposeCapabilityError, verify_compose_capabilities
+from isolation_check.runtime.capabilities import (
+    ComposeCapabilityError,
+    DockerDaemonUnavailableError,
+    verify_compose_capabilities,
+    verify_docker_daemon_reachable,
+)
 from isolation_check.runtime.concurrency import (
     ConcurrencyLockError,
     acquire_environment_lock,
@@ -428,7 +433,7 @@ def start_environment(
             exit_code=2,
         )
 
-    # 2. Check Docker Compose capabilities
+    # 2. Check Docker Compose capabilities and Docker daemon reachability
     try:
         verify_compose_capabilities()
     except ComposeCapabilityError as exc:
@@ -438,6 +443,18 @@ def start_environment(
             error=str(exc),
             error_kind="capability",
             exit_code=2,
+        )
+
+    try:
+        verify_docker_daemon_reachable()
+    except DockerDaemonUnavailableError as exc:
+        return LifecycleActionResult(
+            success=False,
+            environment=env_name,
+            error=str(exc),
+            preserved_worktree=str(Path(rec_data["worktree_path"]).resolve()),
+            error_kind="runtime",
+            exit_code=1,
         )
 
     worktree_path = Path(rec_data["worktree_path"]).resolve()

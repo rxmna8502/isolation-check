@@ -12,6 +12,50 @@ class ComposeCapabilityError(Exception):
     """Raised when the installed Docker Compose CLI lacks required capabilities."""
 
 
+class DockerDaemonUnavailableError(Exception):
+    """Raised when the Docker daemon is unreachable or not running."""
+
+
+def verify_docker_daemon_reachable(timeout_seconds: float = 10.0) -> None:
+    """Verifies that the Docker daemon for the active context is running and reachable."""
+    cmd = ["docker", "info", "--format", "{{.ServerVersion}}"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=_build_safe_env(),
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise DockerDaemonUnavailableError(
+            "Docker CLI ('docker') was not found on PATH. Ensure Docker is installed."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DockerDaemonUnavailableError(
+            f"Docker daemon reachability check timed out after {timeout_seconds:g}s. "
+            "Ensure the Docker daemon or configured context is running and reachable."
+        ) from exc
+    except OSError as exc:
+        raise DockerDaemonUnavailableError(
+            f"Failed to execute 'docker info': {exc}"
+        ) from exc
+
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"Exited with code {proc.returncode}"
+        raise DockerDaemonUnavailableError(
+            f"Docker daemon is unavailable or unreachable: {detail}. "
+            "Start Docker Desktop or the Docker daemon for your configured context and retry."
+        )
+
+    if not proc.stdout.strip():
+        raise DockerDaemonUnavailableError(
+            "Docker daemon did not return a valid server version. "
+            "Ensure the Docker daemon is running and reachable."
+        )
+
+
 def verify_compose_capabilities() -> None:
     """Verifies that the installed Docker Compose CLI supports !override and !reset YAML tags.
 

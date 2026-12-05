@@ -80,11 +80,12 @@ class TestRuntimeLifecycle(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
-    def test_up_success(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps):
+    def test_up_success(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
 
@@ -126,11 +127,12 @@ class TestRuntimeLifecycle(unittest.TestCase):
         self.assertEqual(state["host_port"], 10001)
         self.assertEqual(state["url"], "http://127.0.0.1:10001")
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
-    def test_up_idempotency_when_already_running(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps):
+    def test_up_idempotency_when_already_running(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
 
@@ -159,11 +161,12 @@ class TestRuntimeLifecycle(unittest.TestCase):
         # Did not run `docker compose up -d`
         self.assertEqual(mock_cmd.call_count, 1)
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
-    def test_up_retries_on_port_conflict(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps):
+    def test_up_retries_on_port_conflict(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
 
@@ -192,11 +195,12 @@ class TestRuntimeLifecycle(unittest.TestCase):
             output = out.getvalue()
             self.assertIn("ENVIRONMENT STARTED", output)
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
-    def test_up_failure_preserves_worktree_and_files(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps):
+    def test_up_failure_preserves_worktree_and_files(self, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
 
@@ -370,13 +374,14 @@ class TestRuntimeLifecycle(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("Destructive flags are not supported", err.getvalue())
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
     @patch("isolation_check.runtime.port_allocator.is_port_free_on_loopback", return_value=True)
     def test_generated_postgres_password_survives_up_down_up(
-        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps
+        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon
     ):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
@@ -422,13 +427,14 @@ class TestRuntimeLifecycle(unittest.TestCase):
         override_text = (self.wt / ".isolation-check" / "compose.override.yaml").read_text(encoding="utf-8")
         self.assertIn(f"POSTGRES_PASSWORD: {gen_pw}", override_text)
 
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
     @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
     @patch("isolation_check.runtime.validation._resolve_repo_root")
     @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
     @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
     @patch("isolation_check.runtime.port_allocator.is_port_free_on_loopback", return_value=True)
     def test_up_failure_redacts_postgres_password_and_database_url(
-        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps
+        self, mock_port_free, mock_cmd, mock_wt_list, mock_repo_root, mock_caps, mock_daemon
     ):
         mock_repo_root.return_value = self.repo
         mock_wt_list.return_value = [self.wt]
@@ -452,6 +458,50 @@ class TestRuntimeLifecycle(unittest.TestCase):
             self.assertNotIn(gen_pw, err.getvalue())
             self.assertNotIn(db_url, err.getvalue())
             self.assertIn("[REDACTED]", err.getvalue())
+
+    @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
+    @patch("isolation_check.runtime.lifecycle._inspect_compose_containers")
+    @patch("isolation_check.runtime.lifecycle.acquire_environment_lock")
+    @patch("isolation_check.runtime.lifecycle.allocate_candidate_loopback_port")
+    @patch("isolation_check.runtime.lifecycle._render_and_write_override")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_up_fails_fast_when_daemon_unavailable_without_mutations(
+        self,
+        mock_cmd,
+        mock_render,
+        mock_alloc_port,
+        mock_lock,
+        mock_inspect,
+        mock_daemon,
+        mock_wt_list,
+        mock_repo_root,
+        mock_caps,
+    ):
+        from isolation_check.runtime.capabilities import DockerDaemonUnavailableError
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        override_file = self.wt / ".isolation-check" / "compose.override.yaml"
+        original_override = "services:\n  web:\n    ports: !override ['127.0.0.1:0:3000']\n"
+        override_file.write_text(original_override, encoding="utf-8")
+        mock_daemon.side_effect = DockerDaemonUnavailableError("Docker daemon is unavailable or unreachable: stopped")
+
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = execute_up("feature-x", repo_hint=self.repo)
+            self.assertEqual(code, 1)
+            self.assertIn("Docker daemon is unavailable", err.getvalue())
+
+        mock_inspect.assert_not_called()
+        mock_lock.assert_not_called()
+        mock_alloc_port.assert_not_called()
+        mock_render.assert_not_called()
+        mock_cmd.assert_not_called()
+        self.assertEqual(override_file.read_text(encoding="utf-8"), original_override)
+        ports_dir = self.repo / ".isolation-check" / "ports"
+        self.assertFalse(ports_dir.exists() and any(ports_dir.iterdir()))
 
 
 if __name__ == "__main__":

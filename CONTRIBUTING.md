@@ -16,7 +16,7 @@ All contributors and participants agree to abide by our [Code of Conduct](CODE_O
 
 ### Prerequisites
 - Python 3.11 or higher
-- Git 2.20 or higher
+- Git 2.30 or higher
 - Docker Compose v2.20+ (optional for unit tests, required for Compose rendering and integration tests)
 
 ### Local Environment

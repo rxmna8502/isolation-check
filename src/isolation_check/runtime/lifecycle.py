@@ -192,6 +192,33 @@ def _run_compose_cmd(
     return proc.returncode, stdout, stderr
 
 
+class ComposeInspectionError(Exception):
+    """Raised when Docker Compose container inspection fails (e.g. daemon unreachable)."""
+
+
+def _load_known_secrets(worktree_path: Path, env_rel_path: str, db_env_var: str) -> list[str]:
+    """Best-effort extraction of database URL and password from isolation.env."""
+    if not env_rel_path:
+        return []
+    env_file = worktree_path / env_rel_path
+    try:
+        if not env_file.is_file():
+            return []
+        content = env_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+
+    database_url = ""
+    db_password = ""
+    for line in content.splitlines():
+        stripped = line.strip()
+        if db_env_var and stripped.startswith(f"{db_env_var}="):
+            database_url = stripped.split("=", 1)[1]
+        elif stripped.startswith("POSTGRES_PASSWORD="):
+            db_password = stripped.split("=", 1)[1]
+    return [s for s in (database_url, db_password) if s]
+
+
 def _inspect_compose_containers(
     worktree_path: Path,
     project_name: str,
@@ -214,7 +241,12 @@ def _inspect_compose_containers(
     cmd.extend(["ps", "--format", "json"])
 
     code, stdout, stderr = _run_compose_cmd(cmd, worktree_path, timeout_seconds)
-    if code != 0 or not stdout.strip():
+    if code != 0:
+        err = redact_secrets(stderr.strip() or stdout.strip() or f"Exited with code {code}")
+        raise ComposeInspectionError(
+            f"Failed to inspect Docker Compose project '{project_name}': {err}"
+        )
+    if not stdout.strip():
         return []
 
     containers: list[dict[str, Any]] = []
@@ -496,6 +528,8 @@ def start_environment(
                     db_password = stripped.split(":", 1)[1].strip()
                     break
 
+    known_secrets = [s for s in (database_url, db_password) if s]
+
     lock_path = worktree_path / ".isolation-check" / "lifecycle.lock"
     try:
         with acquire_environment_lock(lock_path, env_name, "up"):
@@ -511,6 +545,16 @@ def start_environment(
                     error=str(exc),
                     error_kind="security",
                     exit_code=2,
+                )
+            except ComposeInspectionError as exc:
+                return LifecycleActionResult(
+                    success=False,
+                    environment=env_name,
+                    compose_project=project_name,
+                    error=redact_secrets(str(exc), known_secrets),
+                    preserved_worktree=str(worktree_path),
+                    error_kind="runtime",
+                    exit_code=1,
                 )
 
             overall_state, overall_health = _evaluate_overall_status(existing_containers)
@@ -822,6 +866,21 @@ def query_environment_status(
             error=str(exc),
             exit_code=2,
         )
+    except ComposeInspectionError as exc:
+        env_rel_path = manifest_data.get("compose", {}).get("env_file", "")
+        db_env_var = app_info.get("database_env_var", "")
+        known_secrets = _load_known_secrets(worktree_path, env_rel_path, db_env_var)
+        return EnvironmentStatusResult(
+            success=False,
+            environment=env_name,
+            compose_project=project_name,
+            worktree_path=str(worktree_path),
+            status="UNKNOWN",
+            health="UNKNOWN",
+            app_target_port=app_port,
+            error=redact_secrets(str(exc), known_secrets),
+            exit_code=1,
+        )
 
     overall_state, overall_health = _evaluate_overall_status(containers)
     actual_port, app_url = _extract_app_published_port(containers, app_service, app_port)
@@ -940,6 +999,8 @@ def stop_environment(
     override_rel_path = manifest_data["compose"]["override_file"]
     env_rel_path = manifest_data["compose"]["env_file"]
     dedicated_volume = manifest_data.get("database", {}).get("volume_name", "")
+    db_env_var = manifest_data.get("application", {}).get("database_env_var", "")
+    known_secrets = _load_known_secrets(worktree_path, env_rel_path, db_env_var)
 
     lock_path = worktree_path / ".isolation-check" / "lifecycle.lock"
     try:
@@ -956,6 +1017,16 @@ def stop_environment(
                     error=str(exc),
                     error_kind="security",
                     exit_code=2,
+                )
+            except ComposeInspectionError as exc:
+                return LifecycleActionResult(
+                    success=False,
+                    environment=env_name,
+                    compose_project=project_name,
+                    error=redact_secrets(str(exc), known_secrets),
+                    preserved_worktree=str(worktree_path),
+                    error_kind="runtime",
+                    exit_code=1,
                 )
 
             if not containers:
@@ -998,7 +1069,7 @@ def stop_environment(
 
             code, stdout, stderr = _run_compose_cmd(cmd, worktree_path, timeout)
             if code != 0:
-                err = redact_secrets(stderr.strip() or stdout.strip() or f"Exited with code {code}")
+                err = redact_secrets(stderr.strip() or stdout.strip() or f"Exited with code {code}", known_secrets)
                 return LifecycleActionResult(
                     success=False,
                     environment=env_name,

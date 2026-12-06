@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from isolation_check.collect.compose import redact_secrets
 from isolation_check.create.generator import (
     GeneratedEnvironmentPlan,
     plan_generated_environment,
@@ -315,7 +316,10 @@ def perform_create(spec: CreateSpec) -> CreateResult:
                     )
 
                 except Exception as exc:
-                    err_msg = str(exc)
+                    err_msg = redact_secrets(
+                        str(exc),
+                        [s for s in (plan.database_url, plan.db_password) if s],
+                    )
                     user_changes = has_uncommitted_changes(spec.worktree_path)
                     if user_changes:
                         return CreateResult(

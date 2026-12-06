@@ -503,6 +503,218 @@ class TestRuntimeLifecycle(unittest.TestCase):
         ports_dir = self.repo / ".isolation-check" / "ports"
         self.assertFalse(ports_dir.exists() and any(ports_dir.iterdir()))
 
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_status_daemon_unavailable_returns_unknown_and_nonzero_exit(
+        self, mock_cmd, mock_wt_list, mock_repo_root
+    ):
+        from isolation_check.runtime.lifecycle import query_environment_status
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        (self.wt / ".isolation-check" / "runtime-state.json").write_text(
+            json.dumps({"status": "RUNNING", "host_port": 10001}),
+            encoding="utf-8",
+        )
+        mock_cmd.return_value = (1, "", "Cannot connect to the Docker daemon")
+
+        res = query_environment_status("feature-x", repo_hint=self.repo)
+        self.assertFalse(res.success)
+        self.assertEqual(res.status, "UNKNOWN")
+        self.assertEqual(res.health, "UNKNOWN")
+        self.assertEqual(res.exit_code, 1)
+        self.assertIn("Failed to inspect Docker Compose project", res.error or "")
+
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_down_daemon_unavailable_fails_safely_without_mutating_state_or_ports(
+        self, mock_cmd, mock_wt_list, mock_repo_root
+    ):
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        state_file = self.wt / ".isolation-check" / "runtime-state.json"
+        original_state = json.dumps({"status": "RUNNING", "host_port": 10001})
+        state_file.write_text(original_state, encoding="utf-8")
+        ports_dir = self.repo / ".isolation-check" / "ports"
+        ports_dir.mkdir(parents=True, exist_ok=True)
+        port_file = ports_dir / "10001.json"
+        port_file.write_text(json.dumps({"port": 10001, "env_name": "feature-x"}), encoding="utf-8")
+
+        mock_cmd.return_value = (1, "", "Cannot connect to the Docker daemon")
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = execute_down("feature-x", repo_hint=self.repo)
+            self.assertEqual(code, 1)
+            self.assertIn("Failed to inspect Docker Compose project", err.getvalue())
+
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
+        self.assertTrue(port_file.is_file())
+
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_inspect_compose_containers_raises_on_nonzero_and_empty_on_zero(self, mock_cmd):
+        from isolation_check.runtime.lifecycle import ComposeInspectionError, _inspect_compose_containers
+
+        mock_cmd.return_value = (1, "", "compose config invalid")
+        with self.assertRaises(ComposeInspectionError):
+            _inspect_compose_containers(self.wt, "feature-x", ["compose.yaml"], ".isolation-check/compose.override.yaml")
+
+        for empty_out in ("", "[]"):
+            mock_cmd.return_value = (0, empty_out, "")
+            self.assertEqual(
+                _inspect_compose_containers(self.wt, "feature-x", ["compose.yaml"], ".isolation-check/compose.override.yaml"),
+                [],
+            )
+
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_stop_environment_redacts_known_secrets_from_isolation_env(
+        self, mock_cmd, mock_wt_list, mock_repo_root
+    ):
+        from isolation_check.runtime.lifecycle import stop_environment
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        pw = "SyntheticDownSecret99"
+        db_url = f"postgresql://postgres:{pw}@db:5432/postgres"
+        (self.wt / ".isolation-check" / "isolation.env").write_text(
+            f"COMPOSE_PROJECT_NAME=feature-x\nDATABASE_URL={db_url}\nPOSTGRES_PASSWORD={pw}\n",
+            encoding="utf-8",
+        )
+        running_ps = json.dumps([
+            {
+                "Name": "feature-x-web-1",
+                "Service": "web",
+                "State": "running",
+                "Labels": {"com.docker.compose.project": "feature-x"},
+            }
+        ])
+        mock_cmd.side_effect = [
+            (0, running_ps, ""),
+            (1, "", f"down failed with raw {pw} and {db_url}"),
+        ]
+        res = stop_environment("feature-x", repo_hint=self.repo)
+        self.assertFalse(res.success)
+        assert res.error is not None
+        self.assertNotIn(pw, res.error)
+        self.assertNotIn(db_url, res.error)
+        self.assertIn("[REDACTED]", res.error)
+
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_stop_environment_handles_invalid_encoding_in_isolation_env(
+        self, mock_cmd, mock_wt_list, mock_repo_root
+    ):
+        from isolation_check.runtime.lifecycle import stop_environment
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        (self.wt / ".isolation-check" / "isolation.env").write_bytes(b"\xff\xfe\x00\x81")
+        mock_cmd.return_value = (0, "[]", "")
+
+        res = stop_environment("feature-x", repo_hint=self.repo)
+        self.assertTrue(res.success)
+        self.assertEqual(res.status, "STOPPED")
+
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._run_compose_cmd")
+    def test_status_inspection_error_redacts_known_secrets_and_returns_unknown(
+        self, mock_cmd, mock_wt_list, mock_repo_root
+    ):
+        from isolation_check.runtime.lifecycle import query_environment_status
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        pw = "SyntheticStatusSecret88"
+        db_url = f"postgresql://postgres:{pw}@db:5432/postgres"
+        (self.wt / ".isolation-check" / "isolation.env").write_text(
+            f"COMPOSE_PROJECT_NAME=feature-x\nDATABASE_URL={db_url}\nPOSTGRES_PASSWORD={pw}\n",
+            encoding="utf-8",
+        )
+        mock_cmd.return_value = (1, "", f"compose ps failed with raw {pw} and {db_url}")
+
+        res = query_environment_status("feature-x", repo_hint=self.repo)
+        self.assertFalse(res.success)
+        self.assertEqual(res.status, "UNKNOWN")
+        self.assertEqual(res.exit_code, 1)
+        assert res.error is not None
+        self.assertNotIn(pw, res.error)
+        self.assertNotIn(db_url, res.error)
+        self.assertIn("[REDACTED]", res.error)
+
+    @patch("isolation_check.runtime.lifecycle.verify_docker_daemon_reachable")
+    @patch("isolation_check.runtime.lifecycle.verify_compose_capabilities")
+    @patch("isolation_check.runtime.validation._resolve_repo_root")
+    @patch("isolation_check.runtime.validation._get_registered_git_worktrees")
+    @patch("isolation_check.runtime.lifecycle._inspect_compose_containers")
+    @patch("isolation_check.runtime.lifecycle.allocate_candidate_loopback_port")
+    @patch("isolation_check.runtime.lifecycle.release_port_reservation")
+    @patch("isolation_check.runtime.lifecycle._render_and_write_override")
+    def test_start_environment_compose_inspection_error_preserves_state_and_override(
+        self,
+        mock_render,
+        mock_release_port,
+        mock_alloc_port,
+        mock_inspect,
+        mock_wt_list,
+        mock_repo_root,
+        mock_caps,
+        mock_daemon,
+    ):
+        from isolation_check.runtime.lifecycle import ComposeInspectionError, start_environment
+
+        mock_repo_root.return_value = self.repo
+        mock_wt_list.return_value = [self.wt]
+        state_file = self.wt / ".isolation-check" / "runtime-state.json"
+        override_file = self.wt / ".isolation-check" / "compose.override.yaml"
+        original_state = json.dumps({"status": "STOPPED"})
+        original_override = "services:\n  web:\n    ports: !override ['127.0.0.1:0:3000']\n"
+        state_file.write_text(original_state, encoding="utf-8")
+        override_file.write_text(original_override, encoding="utf-8")
+        mock_inspect.side_effect = ComposeInspectionError("Failed to inspect Docker Compose project 'feature-x': ps error")
+
+        res = start_environment("feature-x", repo_hint=self.repo)
+        self.assertFalse(res.success)
+        self.assertEqual(res.error_kind, "runtime")
+        self.assertEqual(res.exit_code, 1)
+        mock_alloc_port.assert_not_called()
+        mock_release_port.assert_not_called()
+        mock_render.assert_not_called()
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
+        self.assertEqual(override_file.read_text(encoding="utf-8"), original_override)
+
+    def test_load_known_secrets_matches_real_generated_isolation_env_format(self):
+        from isolation_check.create.generator import plan_generated_environment, write_generated_environment_files
+        from isolation_check.create.spec import CreateSpec
+        from isolation_check.runtime.lifecycle import _load_known_secrets
+
+        spec = CreateSpec(
+            name="feature-x",
+            repo=self.repo,
+            base_ref="HEAD",
+            branch="feature-x",
+            worktree_path=self.wt,
+            compose_files=["compose.yaml"],
+            app_service="web",
+            db_service="db",
+            db_env_var="DATABASE_URL",
+            app_port=3000,
+        )
+        raw_compose = {
+            "services": {
+                "web": {"image": "node:20", "ports": ["3000:3000"]},
+                "db": {"image": "postgres:16"},
+            }
+        }
+        plan = plan_generated_environment(spec, raw_compose)
+        write_generated_environment_files(spec, plan, raw_compose, base_commit="abcdef123456")
+
+        extracted = _load_known_secrets(self.wt, plan.env_rel_path, spec.db_env_var)
+        self.assertEqual(extracted, [plan.database_url, plan.db_password])
+
 
 if __name__ == "__main__":
     unittest.main()

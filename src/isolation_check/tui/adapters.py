@@ -108,7 +108,7 @@ def check_all_prerequisites() -> list[PrerequisiteResult]:
                 title="Git CLI",
                 status="FAIL",
                 current="Not found on PATH",
-                required="Git 2.20+",
+                required="Git 2.30+",
                 guidance="Install Git (https://git-scm.com/) and ensure it is available on your PATH.",
             )
         )

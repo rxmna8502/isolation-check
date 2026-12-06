@@ -209,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output result as structured JSON.",
     )
 
+    subparsers.add_parser(
+        "help",
+        help="Show this help message and exit.",
+    )
+
     return parser
 
 
@@ -270,6 +275,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
     args = parse_args(raw_args)
+
+    if args.command == "help":
+        build_parser().print_help()
+        return 0
 
     if args.command == "up":
         from isolation_check.runtime.lifecycle import execute_up

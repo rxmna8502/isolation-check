@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Hardened concurrency and port allocation: added nascent empty lock-file read retries and stale empty-lock reclamation, Windows process liveness verification via `GetExitCodeProcess` and `WaitForSingleObject`, PID-reuse checks on `.isolation-check/ports/<port>.json` reservations, and inclusion of `PARTIAL` runtime state ports in `collect_active_runtime_ports()`.
 - Replaced regex-only secret scrubbing with parser-based `POSTGRES_PASSWORD` assignment redaction (supporting unquoted, single/double-quoted, escaped-quote, and embedded-quote values) and conservative PostgreSQL URI credential redaction across `collect_raw_compose_config()`, `verify_generated_environment()`, `start_environment()`, and `stop_environment()`.
 - Protected `GetStartedScreen` background workers (`_check_prereqs_action`, `_inspect_compose_action`) with `on_unmount()` cancellation, `_is_screen_active()` detachment checks, and `exclusive=True` so navigating away before worker completion does not raise `NoMatches`.
+- Added Docker daemon reachability preflight (`verify_docker_daemon_reachable()`) in `start_environment()` (`up`) before lock acquisition, port reservation, or `compose.override.yaml` updates, while keeping `create`, `create --dry-run`, and `check` daemon-independent.
 
 ## [0.3.0a2] - 2026-10-21 (Public Alpha Release Hardening)
 

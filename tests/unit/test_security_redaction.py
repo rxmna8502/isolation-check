@@ -231,6 +231,53 @@ class TestSecurityRedaction(unittest.TestCase):
             self.assertNotIn("pw@123", res.error)
             self.assertNotIn('p@"s', res.error)
 
+    def test_perform_create_rollback_redacts_known_secrets(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from isolation_check.create.manager import perform_create
+        from isolation_check.create.spec import load_spec_from_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            spec = load_spec_from_cli(
+                name="env-secret-rb",
+                repo_arg=str(repo),
+                compose_files_arg=["compose.yaml"],
+                app_service_arg="web",
+                db_service_arg="db",
+                db_env_var_arg="DATABASE_URL",
+            )
+            pw = "SyntheticCreateRollbackPw77"
+            db_url = f"postgresql://postgres:{pw}@db:5432/postgres"
+            fake_plan = SimpleNamespace(
+                project_name="env-secret-rb",
+                dedicated_volume="env-secret-rb_pgdata",
+                app_port=3000,
+                db_password=pw,
+                database_url=db_url,
+                redacted_database_url="postgresql://postgres:[REDACTED]@db:5432/postgres",
+                override_compose_rel_path=".isolation-check/compose.override.yaml",
+                env_rel_path=".isolation-check/isolation.env",
+                manifest_rel_path=".isolation-check/manifest.json",
+            )
+            fake_dry = SimpleNamespace(valid=True, plan=fake_plan, base_commit="12345678", raw_compose={}, warnings=(), error=None)
+            with patch("isolation_check.create.manager.perform_dry_run", return_value=fake_dry), \
+                 patch("isolation_check.create.manager.create_worktree"), \
+                 patch("isolation_check.create.manager.exclude_in_worktree"), \
+                 patch("isolation_check.create.manager.write_generated_environment_files", return_value=[]), \
+                 patch("isolation_check.create.verify.verify_generated_environment", side_effect=RuntimeError(f"boom {pw} {db_url}")), \
+                 patch("isolation_check.create.manager.has_uncommitted_changes", return_value=False), \
+                 patch("isolation_check.create.manager.remove_worktree"), \
+                 patch("isolation_check.create.manager.delete_branch"):
+                res = perform_create(spec)
+            self.assertFalse(res.success)
+            self.assertTrue(res.rolled_back)
+            assert res.error is not None
+            self.assertNotIn(pw, res.error)
+            self.assertNotIn(db_url, res.error)
+            self.assertIn("[REDACTED]", res.error)
+
 
 if __name__ == "__main__":
     unittest.main()

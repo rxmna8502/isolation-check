@@ -283,6 +283,13 @@ class TestCLI(unittest.TestCase):
         self.assertIn("isolation-check", out.getvalue())
         self.assertIn(get_package_version(), out.getvalue())
 
+    def test_cli_help_subcommand_prints_help_and_exits_zero(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["help"])
+        self.assertEqual(code, 0)
+        self.assertIn("usage: isolation-check", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

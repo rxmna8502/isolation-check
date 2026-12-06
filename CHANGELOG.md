@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.0a5] - 2026-12-07
+
+### Changed
+- Added an **About** section and improved developer readability in `README.md`.
+
+### Fixed
+- Fixed Home screen menu item height (`height: auto`), badge text contrast, and modal max-height in `src/isolation_check/tui/app.tcss`.
+
 ## [0.3.0a4] - 2026-12-07
 
 ### Changed

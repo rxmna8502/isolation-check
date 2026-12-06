@@ -4,6 +4,19 @@
 
 ---
 
+## About
+
+When you work on multiple branches at once using Git worktrees—whether switching between feature branches, reviewing a PR, or running parallel coding agents—Docker Compose still shares the same container names, host ports, and PostgreSQL volumes by default.
+
+`isolation-check` gives each Git worktree its own isolated runtime setup without editing your tracked Compose files:
+
+- **Dedicated Git worktree & branch** per environment.
+- **Unique Compose project name & PostgreSQL volume** so migrations or tests in one branch never touch another branch's database.
+- **Dynamic loopback port (`127.0.0.1:<port>`)** assigned at startup, with PostgreSQL kept off the host network by default.
+- **Interactive TUI + scriptable CLI (`--json`)** with pre-flight collision checks and non-destructive `down` teardown.
+
+---
+
 ## The Problem
 
 Two separate Git worktrees can contain independent branch checkouts, but if they share Docker Compose configurations, they often accidentally share resources on the same host:
@@ -14,14 +27,14 @@ Worktree A (feature-payments)    ──┐
 Worktree B (feature-analytics)   ──┘    Host binding: "127.0.0.1:3000" (port conflict!)
 ```
 
-Running tests or database migrations in Worktree A can silently overwrite or corrupt data used in Worktree B, or fail to start because host port `3000` is already in use. `isolation-check` detects these collisions before containers start and provides automated preparation of isolated worktrees with dedicated storage and dynamic loopback ports.
+Running tests or database migrations in Worktree A can silently overwrite or corrupt data used in Worktree B, or fail to start because host port `3000` is already in use. `isolation-check` detects these collisions before containers start and automates isolated worktree preparation.
 
 ---
 
 ## Early Alpha Warning
 
 > [!WARNING]
-> **Project Status (v0.3.0a4 - Public Alpha Preview):**
+> **Project Status (v0.3.0a5 - Public Alpha Preview):**
 > `isolation-check` is in early alpha development. It is intended for testing and evaluation in local development environments.
 > - Current scope is strictly limited to tested configurations: local Linux, Docker Compose, PostgreSQL, and one explicitly configured application service.
 > - Destructive resource cleanup (`destroy`) is intentionally not implemented in this release to prevent accidental data loss.
@@ -73,7 +86,7 @@ pip install .
 ### Verify Installation
 ```bash
 isolation-check --version
-# Expected output: isolation-check 0.3.0a4
+# Expected output: isolation-check 0.3.0a5
 
 isolation-check --help
 ```

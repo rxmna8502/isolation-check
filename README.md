@@ -6,7 +6,7 @@
 
 ## About
 
-When you work on multiple branches at once using Git worktrees—whether switching between feature branches, reviewing a PR, or running parallel coding agents—Docker Compose still shares the same container names, host ports, and PostgreSQL volumes by default.
+When you work on multiple branches at once using Git worktrees (switching feature branches, reviewing a PR, or running parallel coding agents), Docker Compose still shares the same container names, host ports, and PostgreSQL volumes by default.
 
 `isolation-check` gives each Git worktree its own isolated runtime setup without editing your tracked Compose files:
 
@@ -95,7 +95,7 @@ isolation-check --help
 
 ## Interactive Terminal User Interface (TUI)
 
-Running `isolation-check` with no arguments in an interactive terminal opens the full keyboard-driven TUI experience:
+Running `isolation-check` with no arguments in an interactive terminal opens the keyboard-driven TUI:
 
 ```bash
 isolation-check
@@ -111,7 +111,7 @@ isolation-check
 ### TUI Workflows
 1. **Get started**: A 5-step sequential wizard that resolves your Git repository, tests prerequisites, inspects Compose files and service mappings/ports, configures connection settings, and previews the proposed `isolation-check.toml` diff before writing.
 2. **Create an environment**: A dedicated creation form enforcing dry-run validation first, displaying the calculated plan and loopback port bindings, redacting passwords, and requiring explicit confirmation before creating the Git worktree.
-3. **Manage environments**: Lists registered environments with observed Docker state, application URL, and container health. Provides detailed inspection, non-destructive start (`up`), and stop (`down` with confirmation confirming named volumes and database records are preserved).
+3. **Manage environments**: Lists registered environments with observed Docker state, application URL, and container health. Provides detailed inspection, non-destructive start (`up`), and stop (`down`, with a confirmation prompt noting that named volumes and database records are preserved).
 4. **Check for collisions**: Audits two Compose directories or files, rendering structured findings (`VOL001`, `PORT001`, `COVERAGE`) with distinct PASS, WARN, FAIL, and UNKNOWN badges and audit scope disclaimers.
 5. **Check prerequisites**: Bounded read-only checks for Python, Git CLI, Docker CLI, Docker daemon connectivity, and Compose capability tags (`!override`/`!reset`) with actionable repair instructions.
 6. **Check for updates**: Explicit on-demand query to PyPI metadata over HTTPS using PEP 440 version parsing. Shows current vs latest version, prerelease explanations, offline tolerance, and safe upgrade commands for `pip`, `pipx`, and `uv`.
@@ -152,7 +152,7 @@ isolation-check down feature-payments
 
 ## Configuration Reference (`isolation-check.toml`)
 
-To avoid guessing repository configuration, place `isolation-check.toml` in your repository root:
+Place `isolation-check.toml` in your repository root to define repository configuration explicitly:
 
 ```toml
 [create]

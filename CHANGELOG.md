@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.0a4] - 2026-12-07
+
+### Changed
+- Added PyPI (`pip install --pre isolation-check` / `pipx`) installation instructions to `README.md`.
+
 ## [0.3.0a3] - 2026-12-07
 
 ### Added

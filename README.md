@@ -21,7 +21,7 @@ Running tests or database migrations in Worktree A can silently overwrite or cor
 ## Early Alpha Warning
 
 > [!WARNING]
-> **Project Status (v0.3.0a3 - Public Alpha Preview):**
+> **Project Status (v0.3.0a4 - Public Alpha Preview):**
 > `isolation-check` is in early alpha development. It is intended for testing and evaluation in local development environments.
 > - Current scope is strictly limited to tested configurations: local Linux, Docker Compose, PostgreSQL, and one explicitly configured application service.
 > - Destructive resource cleanup (`destroy`) is intentionally not implemented in this release to prevent accidental data loss.
@@ -51,7 +51,16 @@ The table below reflects capabilities verified by tests and active code in this 
 
 ## Installation
 
-### From Source or Wheel
+### From PyPI (Recommended)
+```bash
+# Install the latest alpha pre-release (Python 3.11+ required)
+pip install --pre isolation-check
+
+# Or using pipx for an isolated CLI installation
+pipx install --pip-args="--pre" isolation-check
+```
+
+### From Source
 ```bash
 # Clone the repository
 git clone https://github.com/rxmna8502/isolation-check.git
@@ -64,7 +73,7 @@ pip install .
 ### Verify Installation
 ```bash
 isolation-check --version
-# Expected output: isolation-check 0.3.0a3
+# Expected output: isolation-check 0.3.0a4
 
 isolation-check --help
 ```

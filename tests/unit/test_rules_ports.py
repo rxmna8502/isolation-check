@@ -205,6 +205,41 @@ class TestRulesPorts(unittest.TestCase):
         port_passes = [f for f in findings if f.rule_id == "PORT001" and f.status == "pass"]
         self.assertEqual(len(port_passes), 1)
 
+    def test_dynamic_ephemeral_zero_port_recommendation_distinguished_from_omitted_port(self):
+        scope_e = EngineScope("demo")
+        scope_h = HostScope("local-host")
+
+        raw_zero = {"services": {"web": {"image": "node:20", "ports": ["127.0.0.1:0:3000"]}}}
+        raw_omitted = {"services": {"web": {"image": "node:20", "ports": ["3000"]}}}
+
+        env_zero = normalize_compose_model(raw_zero, "a", "/a", scope_e, scope_h)
+        env_omitted = normalize_compose_model(raw_omitted, "b", "/b", scope_e, scope_h)
+
+        findings = check_ports(env_zero, env_omitted)
+        unknowns = [f for f in findings if f.rule_id == "PORT001" and f.status == "unknown"]
+        self.assertEqual(len(unknowns), 2)
+
+        zero_f = next(f for f in unknowns if f.environments == ["a"])
+        omitted_f = next(f for f in unknowns if f.environments == ["b"])
+        self.assertIn("no fixed host port is required", zero_f.recommendation)
+        self.assertIn("only if static offline collision checking is required", omitted_f.recommendation)
+
+    def test_fixed_host_port_collision_recommendation_preserved(self):
+        b_fixed = PortBinding(
+            service_name="web",
+            published_port=3000,
+            target_port=3000,
+            protocol="tcp",
+            host_ip="127.0.0.1",
+            is_wildcard=False,
+        )
+        env_a = _make_env_with_ports("a", [b_fixed])
+        env_b = _make_env_with_ports("b", [b_fixed])
+        findings = check_ports(env_a, env_b)
+        fails = [f for f in findings if f.rule_id == "PORT001" and f.status == "fail"]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("Assign distinct host ports", fails[0].recommendation)
+
 
 if __name__ == "__main__":
     unittest.main()

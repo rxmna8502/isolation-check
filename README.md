@@ -163,9 +163,9 @@ All TOML settings can be overridden at the command line using flags (e.g. `--app
 ### 1. `create` (Environment Preparation)
 Creates a new Git worktree, branch, dedicated PostgreSQL volume, and loopback port override:
 ```bash
-isolation-check create <environment-name> [--dry-run] [--app-port <port>] [--format {text,json}]
+isolation-check create <environment-name> [--dry-run] [--app-port <port>] [--format {text,json}] [--json]
 ```
-Supported flags include `--repo`, `--base-ref`, `--branch`, `--worktree-path`, `-f/--compose-file` (repeatable), `--app-service`, `--db-service`, `--db-env-var`, `--app-port`, `--publish-db`, `--config`, `--dry-run`, and `--format {text,json}`.
+Supported flags include `--repo`, `--base-ref`, `--branch`, `--worktree-path`, `-f/--compose-file` (repeatable), `--app-service`, `--db-service`, `--db-env-var`, `--app-port`, `--publish-db`, `--config`, `--dry-run`, `--format {text,json}`, and `--json`.
 
 - Creates untracked directory `.isolation-check/` in the new worktree (automatically added to `.git/info/exclude`).
 - Writes `.isolation-check/compose.override.yaml` (mode `0600` on POSIX).
@@ -178,7 +178,7 @@ Supported flags include `--repo`, `--base-ref`, `--branch`, `--worktree-path`, `
 ### 2. `check` (Configuration Audit)
 Compares two environments for declared resource collisions before starting containers:
 ```bash
-isolation-check check <path1> <path2> [--format {text,json}] [--strict]
+isolation-check check <path1> <path2> [--format {text,json}] [--json] [--strict]
 ```
 - `VOL001`: Identifies shared mounted named volume collisions (`FAIL`, exit 1) and read-only sharing (`WARN`, exit 0).
 - `PORT001`: Identifies overlapping fixed IPv4 host port bindings (`FAIL`, exit 1).
@@ -187,7 +187,7 @@ isolation-check check <path1> <path2> [--format {text,json}] [--strict]
 ### 3. `up` (Start Managed Environment)
 Starts the Docker Compose project with loopback-only bindings:
 ```bash
-isolation-check up <environment-name> [--json]
+isolation-check up <environment-name> [--format {text,json}] [--json]
 ```
 - Validates repository record, worktree ownership manifest, and Git registration.
 - Probes Docker Compose for required `!override` and `!reset` capability support.
@@ -200,7 +200,7 @@ isolation-check up <environment-name> [--json]
 ### 4. `status` (Query Environment State)
 Read-only inspection of live container and health states:
 ```bash
-isolation-check status <environment-name> [--json]
+isolation-check status <environment-name> [--format {text,json}] [--json]
 ```
 - Reports states: `RUNNING`, `HEALTHY`, `UNHEALTHY`, `STOPPED`, `PARTIAL`, `UNKNOWN`.
 - Distinguishes running from healthy (reports `UNKNOWN` health if no healthcheck is configured).
@@ -210,7 +210,7 @@ isolation-check status <environment-name> [--json]
 ### 5. `down` (Safe Teardown)
 Stops containers and removes the project network while preserving data:
 ```bash
-isolation-check down <environment-name> [--json]
+isolation-check down <environment-name> [--format {text,json}] [--json]
 ```
 - Stops project containers via `docker compose down` strictly without `-v` or `--volumes`.
 - Preserves PostgreSQL data volume, worktree, branch, manifests, and private environment files.

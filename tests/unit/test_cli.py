@@ -290,6 +290,90 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("usage: isolation-check", out.getvalue())
 
+    def test_cli_json_flag_and_format_json_consistent_across_all_commands(self):
+        import json as _json
+        from pathlib import Path as _Path
+        from unittest.mock import patch
+
+        ports_dir = _Path(__file__).parent.parent / "fixtures" / "json" / "ports"
+        # 1. check with --json and --format json
+        for flag_args in (["--json"], ["--format", "json"]):
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["check", str(ports_dir / "distinct_ports_a.json"), str(ports_dir / "distinct_ports_b.json"), *flag_args])
+            self.assertEqual(code, 0)
+            parsed = _json.loads(out.getvalue())
+            self.assertIn("findings", parsed)
+            self.assertEqual(err.getvalue(), "")
+
+        # 2. check missing args with --json and --format json emits valid JSON with empty stderr
+        for flag_args in (["--json"], ["--format", "json"]):
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["check", *flag_args])
+            self.assertEqual(code, 2)
+            self.assertEqual(err.getvalue(), "")
+            parsed = _json.loads(out.getvalue())
+            self.assertFalse(parsed["complete"])
+            self.assertIn("error", parsed)
+
+        # 3. create --dry-run with --json emits valid JSON on SpecError
+        for flag_args in (["--json"], ["--format", "json"]):
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["create", "../bad", "--dry-run", *flag_args])
+            self.assertEqual(code, 2)
+            parsed = _json.loads(out.getvalue())
+            self.assertFalse(parsed["success"])
+            self.assertEqual(err.getvalue(), "")
+
+        # 4. up / status / down support both --format json and --json
+        for cmd, target in (
+            ("up", "isolation_check.runtime.lifecycle.execute_up"),
+            ("status", "isolation_check.runtime.lifecycle.execute_status"),
+            ("down", "isolation_check.runtime.lifecycle.execute_down"),
+        ):
+            for flag_args in (["--json"], ["--format", "json"]):
+                with patch(target, return_value=0) as mock_exec:
+                    code = cli.main([cmd, "demo-env", *flag_args])
+                self.assertEqual(code, 0)
+                self.assertTrue(mock_exec.call_args.kwargs["output_json"])
+
+    def test_cli_check_collector_error_and_unexpected_exception_json_output(self):
+        import json as _json
+        from unittest.mock import patch
+        from isolation_check.collect.compose import ComposeCollectorError
+
+        for flag_args in (["--json"], ["--format", "json"]):
+            out = io.StringIO()
+            err = io.StringIO()
+            with patch("isolation_check.cli._load_env_config", side_effect=ComposeCollectorError("bad compose file")):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(["check", "a", "b", *flag_args])
+            self.assertEqual(code, 2)
+            self.assertEqual(err.getvalue(), "")
+            parsed = _json.loads(out.getvalue())
+            self.assertFalse(parsed["complete"])
+            self.assertIn("bad compose file", parsed["error"])
+
+        for flag_args in (["--json"], ["--format", "json"]):
+            out = io.StringIO()
+            err = io.StringIO()
+            with patch("isolation_check.cli._load_env_config", side_effect=RuntimeError("internal secret path / boom")):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(["check", "a", "b", *flag_args])
+            self.assertEqual(code, 2)
+            self.assertEqual(err.getvalue(), "")
+            raw_out = out.getvalue()
+            parsed = _json.loads(raw_out)
+            self.assertFalse(parsed["complete"])
+            self.assertNotIn("Traceback", raw_out)
+            self.assertNotIn("internal secret path", raw_out)
+            self.assertNotIn("boom", raw_out)
+
 
 if __name__ == "__main__":
     unittest.main()

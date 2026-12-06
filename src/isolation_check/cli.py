@@ -56,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: text).",
     )
     check_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="output_json",
+        help="Output result as structured JSON (alias for --format json).",
+    )
+    check_parser.add_argument(
         "--strict",
         action="store_true",
         help="Treat UNKNOWN findings as exit code 2 if there is no FAIL.",
@@ -150,6 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format (default: text).",
     )
+    create_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="output_json",
+        help="Output result as structured JSON (alias for --format json).",
+    )
 
     up_parser = subparsers.add_parser(
         "up",
@@ -164,10 +176,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to source Git repository or worktree (default: current directory).",
     )
     up_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text).",
+    )
+    up_parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
-        help="Output result as structured JSON.",
+        help="Output result as structured JSON (alias for --format json).",
     )
 
     status_parser = subparsers.add_parser(
@@ -183,10 +201,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to source Git repository or worktree (default: current directory).",
     )
     status_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text).",
+    )
+    status_parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
-        help="Output status as structured JSON.",
+        help="Output status as structured JSON (alias for --format json).",
     )
 
     down_parser = subparsers.add_parser(
@@ -203,10 +227,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to source Git repository or worktree (default: current directory).",
     )
     down_parser.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text).",
+    )
+    down_parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
-        help="Output result as structured JSON.",
+        help="Output result as structured JSON (alias for --format json).",
     )
 
     subparsers.add_parser(
@@ -282,32 +312,36 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "up":
         from isolation_check.runtime.lifecycle import execute_up
+        use_json = bool(getattr(args, "output_json", False) or getattr(args, "format", "text") == "json")
         return execute_up(
             env_name=args.environment,
             repo_hint=args.repo,
-            output_json=getattr(args, "output_json", False),
+            output_json=use_json,
         )
 
     if args.command == "status":
         from isolation_check.runtime.lifecycle import execute_status
+        use_json = bool(getattr(args, "output_json", False) or getattr(args, "format", "text") == "json")
         return execute_status(
             env_name=args.environment,
             repo_hint=args.repo,
-            output_json=getattr(args, "output_json", False),
+            output_json=use_json,
         )
 
     if args.command == "down":
         from isolation_check.runtime.lifecycle import execute_down
+        use_json = bool(getattr(args, "output_json", False) or getattr(args, "format", "text") == "json")
         return execute_down(
             env_name=args.environment,
             repo_hint=args.repo,
-            output_json=getattr(args, "output_json", False),
+            output_json=use_json,
         )
 
     if args.command == "create":
         from isolation_check.create.manager import execute_create, execute_dry_run
         from isolation_check.create.spec import SpecError, load_spec_from_cli
 
+        output_format = "json" if getattr(args, "output_json", False) else getattr(args, "format", "text")
         try:
             spec = load_spec_from_cli(
                 name=args.name,
@@ -322,11 +356,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app_port_arg=getattr(args, "app_port", None),
                 publish_db_arg=args.publish_db,
                 dry_run=args.dry_run,
-                output_format=args.format,
+                output_format=output_format,
                 config_path_arg=args.config,
             )
         except SpecError as exc:
-            if getattr(args, "format", "text") == "json":
+            if output_format == "json":
                 import json
                 print(json.dumps({
                     "schema_version": "1.0",
@@ -342,9 +376,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             return execute_dry_run(spec)
         return execute_create(spec)
 
+    output_format = "json" if getattr(args, "output_json", False) else getattr(args, "format", "text")
     if not getattr(args, "left", None) or not getattr(args, "right", None):
-        sys.stderr.write("Error: Two environment paths ('left' and 'right') are required.\n")
-        sys.stderr.write("Usage: isolation-check check <path1> <path2> [--format {text,json}] [--strict]\n")
+        if output_format == "json":
+            import json
+            print(json.dumps({
+                "schema_version": "1.0",
+                "tool_version": get_package_version(),
+                "complete": False,
+                "error": "Two environment paths ('left' and 'right') are required.",
+            }, indent=2))
+        else:
+            sys.stderr.write("Error: Two environment paths ('left' and 'right') are required.\n")
+            sys.stderr.write("Usage: isolation-check check <path1> <path2> [--format {text,json}] [--strict]\n")
         return 2
 
     # Determine declared engine scope
@@ -381,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ComposeCollectorError as exc:
         # Sanitized error message without leaking sensitive data
         err_msg = str(exc)
-        if args.format == "json":
+        if output_format == "json":
             import json
             print(json.dumps({
                 "schema_version": "1.0",
@@ -394,7 +438,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except Exception:
         # Do not leak stack traces or secret variables
-        sys.stderr.write("Unexpected error occurred during environment collection.\n")
+        if output_format == "json":
+            import json
+            print(json.dumps({
+                "schema_version": "1.0",
+                "tool_version": get_package_version(),
+                "complete": False,
+                "error": "Unexpected error occurred during environment collection.",
+            }, indent=2))
+        else:
+            sys.stderr.write("Unexpected error occurred during environment collection.\n")
         return 2
 
     # Normalization
@@ -435,7 +488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         host_scope=left_host_scope,
     )
 
-    if args.format == "json":
+    if output_format == "json":
         print(format_json_report(report))
     else:
         print(format_text_report(report))

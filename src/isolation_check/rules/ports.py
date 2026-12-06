@@ -72,13 +72,21 @@ def check_ports(
     for env in (left, right):
         for b in env.port_bindings:
             if b.is_dynamic:
+                is_ephemeral_zero = (b.raw_published or "").strip() == "0"
+                recommendation = (
+                    "Dynamic loopback port assignment is resolved at startup (up); "
+                    "no fixed host port is required for isolated environments."
+                    if is_ephemeral_zero
+                    else "Dynamic host-port publishing is assigned by Docker at startup; "
+                    "specify an explicit fixed host port only if static offline collision checking is required."
+                )
                 findings.append(
                     Finding(
                         rule_id="PORT001",
                         status="unknown",
                         severity="info",
                         confidence="high",
-                        basis="dynamic host port allocation",
+                        basis="ephemeral host port allocation" if is_ephemeral_zero else "dynamic host port allocation",
                         message=(
                             f"Environment '{env.label}' service '{b.service_name}' configures dynamic host-port publishing "
                             f"(target {b.target_port} without a fixed published host port). Dynamic allocation cannot be verified offline."
@@ -92,7 +100,7 @@ def check_ports(
                                 "target_port": b.target_port,
                             }
                         ],
-                        recommendation="Specify an explicit fixed host port if collision detection is required.",
+                        recommendation=recommendation,
                     )
                 )
             elif b.is_range:

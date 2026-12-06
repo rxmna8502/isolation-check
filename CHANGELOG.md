@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.0a3] - 2026-12-07
+
 ### Added
 - Keyboard-driven interactive Terminal User Interface (TUI) powered by Textual as the default experience when running `isolation-check` with no arguments in an interactive terminal.
 - Home screen navigation with support for 8 top-level workflows: Get started, Create an environment, Manage environments, Check for collisions, Check prerequisites, Check for updates, Help, and Exit.
@@ -49,6 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Replaced regex-only secret scrubbing with parser-based `POSTGRES_PASSWORD` assignment redaction (supporting unquoted, single/double-quoted, escaped-quote, and embedded-quote values) and conservative PostgreSQL URI credential redaction across `collect_raw_compose_config()`, `verify_generated_environment()`, `start_environment()`, and `stop_environment()`.
 - Protected `GetStartedScreen` background workers (`_check_prereqs_action`, `_inspect_compose_action`) with `on_unmount()` cancellation, `_is_screen_active()` detachment checks, and `exclusive=True` so navigating away before worker completion does not raise `NoMatches`.
 - Added Docker daemon reachability preflight (`verify_docker_daemon_reachable()`) in `start_environment()` (`up`) before lock acquisition, port reservation, or `compose.override.yaml` updates, while keeping `create`, `create --dry-run`, and `check` daemon-independent.
+- Distinguished Docker Compose inspection failures (`ComposeInspectionError`) from genuinely empty container lists in `status` (`UNKNOWN`) and `down` (fail-safe without mutating `runtime-state.json` or releasing port reservations).
+- Added `isolation-check help` subcommand, unified `--json` and `--format {text,json}` flags across all CLI subcommands, and refined `PORT001` recommendations for ephemeral `0` vs omitted dynamic host ports.
+- Extended secret redaction to `stop_environment()`, `query_environment_status()`, and `perform_create()` rollback error paths using best-effort `_load_known_secrets()` extraction from `isolation.env`.
 
 ## [0.3.0a2] - 2026-10-21 (Public Alpha Release Hardening)
 

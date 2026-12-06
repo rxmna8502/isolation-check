@@ -6,8 +6,8 @@ Only the latest development alpha version and the `main` branch receive security
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.3.0a2 | :white_check_mark: |
-| < 0.3.0a2 | :x:              |
+| 0.3.0a3 | :white_check_mark: |
+| < 0.3.0a3 | :x:              |
 
 ## Security Boundaries & Known Limitations
 

@@ -71,15 +71,24 @@ Screen {
 #menu-list {
     width: 100%;
     max-width: 80;
+    height: auto;
     margin: 1 0;
     border: round $primary;
     background: $panel;
-    padding: 1;
+    padding: 0 1;
+}
+
+#menu-list > ListItem {
+    height: auto;
+    padding: 0;
+    margin: 0 0 1 0;
+    background: $surface;
 }
 
 .menu-item {
-    padding: 1 2;
-    margin: 0 0 1 0;
+    height: auto;
+    padding: 0 2;
+    margin: 0;
     background: $surface;
     color: $text;
     border: tall transparent;
@@ -170,14 +179,14 @@ Screen {
 /* Status Badges */
 .badge-pass {
     background: $success;
-    color: $text;
+    color: $surface;
     text-style: bold;
     padding: 0 1;
 }
 
 .badge-warn {
     background: $warning;
-    color: $text;
+    color: $surface;
     text-style: bold;
     padding: 0 1;
 }
@@ -198,7 +207,8 @@ Screen {
 
 .badge-info {
     background: $accent;
-    color: $text;
+    color: $surface;
+    text-style: bold;
     padding: 0 1;
 }
 
@@ -227,7 +237,7 @@ ModalScreen {
 
 .modal-body {
     height: auto;
-    max-height: 25;
+    max-height: 16;
     overflow-y: auto;
     margin-bottom: 1;
 }
